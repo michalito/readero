@@ -1,6 +1,6 @@
 use readero::{
     document::{Anchor, Bookmark, DocumentRecord, Locator},
-    notebook::{Notebook, Reference},
+    notebook::{Notebook, SavedPassage},
     reading_state::ReadingState,
     state::Store,
 };
@@ -53,8 +53,8 @@ fn draft() -> Notebook {
         visible: true,
         width: 380,
         height: 310,
-        references: vec![Reference {
-            passage: None,
+        passages: vec![SavedPassage {
+            quotation: None,
             id: "example-1".into(),
             label: "Worked example 1".into(),
             locator: Locator {
@@ -343,7 +343,7 @@ fn invalid_context_or_reference_is_rejected_before_replacing_saved_work() {
             ..Notebook::default()
         },
         Notebook {
-            references: vec![draft().references[0].clone(); 2],
+            passages: vec![draft().passages[0].clone(); 2],
             ..draft()
         },
     ] {
@@ -368,7 +368,7 @@ fn v1_migration_preserves_identity_bookmarks_and_reading_state() {
                 id: "saved".into(),
                 document_id: f.record.id.clone(),
                 label: "Passage".into(),
-                locator: draft().references[0].locator.clone(),
+                locator: draft().passages[0].locator.clone(),
             },
         )
         .wait()

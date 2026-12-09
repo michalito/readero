@@ -1,7 +1,7 @@
 use readero::{
     document::{Anchor, Locator},
-    notebook::{History, Notebook, Reference},
-    passage::{Passage, PdfFragment, Target, unique_match},
+    notebook::{Editor, Notebook, SavedPassage},
+    passage::{Capture, PdfFragment, Quotation, Target, unique_match},
 };
 
 fn point() -> Locator {
@@ -20,133 +20,14 @@ fn notebook() -> Notebook {
         text: "Before.\n\nLinked café 👩‍🔬.\n\nAfter.".into(),
         ..Notebook::default()
     };
-    n.references.push(Reference {
+    n.passages.push(SavedPassage {
         id: "source".into(),
         label: "Source".into(),
         locator: point(),
-        passage: None,
+        quotation: None,
     });
     n.connect(9, 25, "source").unwrap();
     n
-}
-
-#[test]
-fn native_replacement_transaction_keeps_section_and_undo_restores_both() {
-    let mut n = notebook();
-    let original = n.clone();
-    let mut h = History::default();
-    h.begin(&n);
-    h.edit(&mut n, 9, 25, "").unwrap();
-    h.edit(&mut n, 9, 9, "New 🦉 explanation").unwrap();
-    h.end(&n);
-    assert_eq!(n.sections.len(), 1);
-    assert_eq!(n.sections[0].start, 9);
-    assert_eq!(n.sections[0].end, 26);
-    let replaced = n.clone();
-    h.undo(&mut n, false);
-    assert_eq!(n.text, original.text);
-    assert_eq!(n.sections, original.sections);
-    h.undo(&mut n, true);
-    assert_eq!(n.text, replaced.text);
-    assert_eq!(n.sections, replaced.sections);
-    n.validate().unwrap();
-}
-
-#[test]
-fn deleting_linked_text_keeps_quote_and_undo_restores_connection() {
-    let mut n = notebook();
-    let section = n.sections[0].clone();
-    let mut h = History::default();
-    h.edit(&mut n, section.start, section.end, "").unwrap();
-    assert!(n.sections.is_empty());
-    assert_eq!(n.references.len(), 1);
-    h.undo(&mut n, false);
-    assert_eq!(n.sections, vec![section]);
-    h.undo(&mut n, true);
-    assert!(n.sections.is_empty());
-}
-
-#[test]
-fn insertion_gravity_excludes_edges_and_includes_interior() {
-    let mut n = notebook();
-    let mut h = History::default();
-    h.edit(&mut n, 9, 9, "A").unwrap();
-    assert_eq!((n.sections[0].start, n.sections[0].end), (10, 26));
-    h.edit(&mut n, 26, 26, "B").unwrap();
-    assert_eq!((n.sections[0].start, n.sections[0].end), (10, 26));
-    h.edit(&mut n, 12, 12, "👩‍🔬").unwrap();
-    assert_eq!((n.sections[0].start, n.sections[0].end), (10, 29));
-    for _ in 0..3 {
-        h.undo(&mut n, false);
-    }
-    assert_eq!(
-        n.sections,
-        notebook()
-            .sections
-            .into_iter()
-            .map(|mut s| {
-                s.id = n.sections[0].id.clone();
-                s
-            })
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn connections_share_passages_reject_overlap_and_undo_metadata() {
-    let mut n = notebook();
-    let mut h = History::default();
-    assert!(n.connect(8, 11, "source").is_err());
-    assert!(n.connect(0, 4, "missing").is_err());
-    n.connect(9, 25, "source").unwrap();
-    assert_eq!(n.sections[0].passages.len(), 1);
-    h.metadata(&mut n, |n| n.connect(0, 7, "source")).unwrap();
-    assert_eq!(n.sections.len(), 2);
-    let connected = n.clone();
-    h.metadata(&mut n, |n| {
-        n.remove_passage("source");
-        Ok(())
-    })
-    .unwrap();
-    assert!(n.sections.is_empty() && n.references.is_empty());
-    h.undo(&mut n, false);
-    assert_eq!(n.sections, connected.sections);
-    assert_eq!(n.references, connected.references);
-    h.undo(&mut n, false);
-    assert_eq!(n.sections.len(), 1);
-    h.edit(&mut n, 0, 0, "new ").unwrap();
-    assert!(!h.can_redo());
-}
-
-#[test]
-fn randomized_unicode_splices_undo_and_redo_without_anchor_drift() {
-    let mut n = notebook();
-    n.connect(0, 7, "source").unwrap();
-    let mut h = History::default();
-    let mut versions = vec![n.clone()];
-    let mut seed = 19_u64;
-    for i in 0..80 {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let len = n.text.chars().count();
-        let start = (seed as usize % (len + 1)) as i32;
-        let end = (start + (i % 5)).min(len as i32);
-        h.edit(&mut n, start, end, if i % 3 == 0 { "🦉é" } else { "z" })
-            .unwrap();
-        n.validate().unwrap();
-        versions.push(n.clone());
-    }
-    for previous in versions.iter().rev().skip(1) {
-        h.undo(&mut n, false);
-        assert_eq!(n.text, previous.text);
-        assert_eq!(n.sections, previous.sections);
-        n.validate().unwrap();
-    }
-    for next in versions.iter().skip(1) {
-        h.undo(&mut n, true);
-        assert_eq!(n.text, next.text);
-        assert_eq!(n.sections, next.sections);
-        n.validate().unwrap();
-    }
 }
 
 #[test]
@@ -162,8 +43,39 @@ fn payload_v1_upgrades_without_inventing_quotations_or_sections() {
         .unwrap();
     assert_eq!(upgraded.version, 2);
     assert_eq!(upgraded.text, legacy.text);
-    assert_eq!(upgraded.references, legacy.references);
+    assert_eq!(upgraded.passages, legacy.passages);
     assert!(upgraded.sections.is_empty());
+}
+
+/// Code names follow CONTEXT.md; stored notebooks and the reader script keep
+/// the payload v2 keys.
+#[test]
+fn saved_passages_keep_their_stored_and_bridge_keys() {
+    let mut n = notebook();
+    n.passages[0].quotation = Some(Quotation {
+        quote: "words".into(),
+        revision: "r1".into(),
+        target: Target::Reflow {
+            href: "chapter.xhtml".into(),
+            cfi: "epubcfi(/6/2!/4/2,/1:0,/1:5)".into(),
+            start: 0,
+            end: 5,
+            prefix: String::new(),
+            suffix: String::new(),
+        },
+    });
+    let json = serde_json::to_value(&n).unwrap();
+    assert!(json.get("passages").is_none());
+    let saved = &json["references"][0];
+    assert_eq!(saved["passage"]["quote"], "words");
+    assert!(saved.get("quotation").is_none());
+    assert_eq!(serde_json::from_value::<Notebook>(json).unwrap(), n);
+    let capture: Capture = serde_json::from_value(serde_json::json!({
+        "locator": point(),
+        "passage": serde_json::to_value(n.passages[0].quotation.as_ref().unwrap()).unwrap(),
+    }))
+    .unwrap();
+    assert_eq!(Some(&capture.quotation), n.passages[0].quotation.as_ref());
 }
 
 #[test]
@@ -190,7 +102,7 @@ fn selection_validation_keeps_dom_utf16_distinct_from_notebook_characters() {
             quote_offset: 0,
         },
     };
-    let mut p = Passage {
+    let mut p = Quotation {
         quote: "🦉".into(),
         revision: "r1".into(),
         target: Target::Reflow {
@@ -220,7 +132,7 @@ fn pdf_quote_validation_covers_fragments_in_order_with_page_separators() {
         prefix: String::new(),
         suffix: String::new(),
     };
-    let mut p = Passage {
+    let mut p = Quotation {
         quote: "First café.\n\u{c}Second 🦉.\n".into(),
         revision: "r1".into(),
         target: Target::Pdf {
@@ -249,83 +161,6 @@ fn pdf_quote_validation_covers_fragments_in_order_with_page_separators() {
 }
 
 #[test]
-fn replacing_across_sections_disconnects_each_without_merging_identities() {
-    let mut n = notebook();
-    n.connect(0, 7, "source").unwrap();
-    let original = n.clone();
-    let mut history = History::default();
-    history.begin(&n);
-    history.edit(&mut n, 3, 12, "").unwrap();
-    history.edit(&mut n, 3, 3, "replacement").unwrap();
-    history.end(&n);
-    assert!(n.sections.is_empty());
-    assert_eq!(n.references, original.references);
-    history.undo(&mut n, false);
-    assert_eq!(n.text, original.text);
-    assert_eq!(n.sections, original.sections);
-    history.undo(&mut n, true);
-    assert!(n.sections.is_empty());
-}
-
-#[test]
-fn metadata_deltas_keep_order_and_preserve_unrelated_quotes() {
-    let mut n = notebook();
-    for id in ["second", "third", "fourth"] {
-        n.references.push(Reference {
-            id: id.into(),
-            label: id.into(),
-            locator: point(),
-            passage: None,
-        });
-    }
-    let before = n.clone();
-    let mut history = History::default();
-    history
-        .metadata(&mut n, |n| {
-            n.remove_passage("second");
-            n.remove_passage("fourth");
-            n.references[1].label = "renamed".into();
-            n.references.push(Reference {
-                id: "last".into(),
-                label: "last".into(),
-                locator: point(),
-                passage: None,
-            });
-            Ok(())
-        })
-        .unwrap();
-    let after = n.clone();
-    history.undo(&mut n, false);
-    assert_eq!(n, before);
-    history.undo(&mut n, true);
-    assert_eq!(n, after);
-    let rejected = history.metadata(&mut n, |n| {
-        n.references[0].id = "".into();
-        Ok(())
-    });
-    assert!(rejected.is_err());
-    assert_eq!(n, after);
-}
-
-#[test]
-fn history_limit_evicts_oldest_actions_and_new_edit_discards_redo() {
-    let mut n = notebook();
-    let mut h = History::default();
-    for _ in 0..105 {
-        h.edit(&mut n, 0, 0, "x").unwrap();
-    }
-    for _ in 0..100 {
-        h.undo(&mut n, false);
-    }
-    assert!(!h.can_undo());
-    assert_eq!(n.text, format!("xxxxx{}", notebook().text));
-    assert!(h.can_redo());
-    h.edit(&mut n, 0, 0, "new").unwrap();
-    assert!(!h.can_redo());
-    n.validate().unwrap();
-}
-
-#[test]
 fn atomic_notebook_save_preserves_old_quote_text_and_ranges_on_failure() {
     use readero::{reading_state::ReadingState, state::Store};
     let dir = tempfile::tempdir().unwrap();
@@ -341,15 +176,14 @@ fn atomic_notebook_save_preserves_old_quote_text_and_ranges_on_failure() {
         .unwrap();
     let connection = rusqlite::Connection::open(&db).unwrap();
     connection.execute_batch("CREATE TRIGGER fail_notebook BEFORE INSERT ON notebooks BEGIN SELECT RAISE(FAIL, 'fixture'); END;").unwrap();
-    let mut edited = n.clone();
-    let mut history = History::default();
-    history.edit(&mut edited, 0, 0, "changed").unwrap();
-    history
-        .metadata(&mut edited, |n| {
-            n.references[0].label = "changed".into();
-            Ok(())
-        })
-        .unwrap();
-    assert!(state.save_notebook(record.clone(), edited).wait().is_err());
+    let mut edited = Editor::new(n.clone());
+    edited.edit(0, 0, "changed").unwrap();
+    edited.rename("source", "changed").unwrap();
+    assert!(
+        state
+            .save_notebook(record.clone(), edited.notebook().clone())
+            .wait()
+            .is_err()
+    );
     assert_eq!(Store::open(&db).unwrap().notebook(&record).unwrap(), n);
 }

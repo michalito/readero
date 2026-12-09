@@ -25,6 +25,32 @@ impl Shell {
             glib::Propagation::Stop
         });
         self.notebook.editor.add_controller(keys);
+        // An input method deletes the selection when composition starts and
+        // commits the composed text later. While that composition lasts, its
+        // commit continues the deletion (see `continuing`).
+        let weak = Rc::downgrade(self);
+        self.notebook
+            .editor
+            .connect_preedit_changed(move |_, preedit| {
+                if let Some(s) = weak.upgrade() {
+                    let n = &s.notebook;
+                    if preedit.is_empty() {
+                        if n.composing.replace(false) {
+                            s.expire_continuation();
+                        }
+                    } else if n.continuing.get() {
+                        n.composing.set(true);
+                    }
+                }
+            });
+        let focus = gtk::EventControllerFocus::new();
+        let weak = Rc::downgrade(self);
+        focus.connect_leave(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.notebook.interrupt_input();
+            }
+        });
+        self.notebook.editor.add_controller(focus);
         for name in [
             "undo", "redo", "cut", "copy", "paste", "all", "connect", "open",
         ] {
@@ -39,7 +65,10 @@ impl Shell {
                         "redo" => s.notebook_undo(true),
                         "cut" => buffer.cut_clipboard(&clipboard, true),
                         "copy" => buffer.copy_clipboard(&clipboard),
-                        "paste" => buffer.paste_clipboard(&clipboard, None, true),
+                        "paste" => {
+                            s.notebook.interrupt_input();
+                            buffer.paste_clipboard(&clipboard, None, true);
+                        }
                         "all" => buffer.select_range(&buffer.start_iter(), &buffer.end_iter()),
                         "connect" => s.connect_notebook_selection(),
                         "open" => s.follow_notebook_section(buffer.cursor_position()),
@@ -66,6 +95,24 @@ impl Shell {
             }
         });
         self.notebook.editor.add_controller(menu);
+        // Requesting a paste interrupts typing even if nothing arrives:
+        // Ctrl+V and Shift+Insert, and the middle-click primary paste.
+        let weak = Rc::downgrade(self);
+        self.notebook.editor.connect_paste_clipboard(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.notebook.interrupt_input();
+            }
+        });
+        let middle = gtk::GestureClick::new();
+        middle.set_button(2);
+        middle.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        middle.connect_pressed(move |_, _, _, _| {
+            if let Some(s) = weak.upgrade() {
+                s.notebook.interrupt_input();
+            }
+        });
+        self.notebook.editor.add_controller(middle);
         let follow = gtk::GestureClick::new();
         follow.set_button(1);
         follow.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -105,29 +152,52 @@ impl Shell {
         let buffer = self.notebook.editor.buffer();
         let weak = Rc::downgrade(self);
         buffer.connect_begin_user_action(move |buffer| {
-            if let Some(s) = weak.upgrade()
-                && s.notebook.editor.buffer() == *buffer
-                && !s.notebook.suppress.get()
-                && s.can_interact()
-                && s.notebook.editor.is_editable()
-            {
+            let Some(s) = weak
+                .upgrade()
+                .filter(|s| s.notebook.editor.buffer() == *buffer)
+            else {
+                return;
+            };
+            let outermost = s
+                .notebook
+                .user_action
+                .replace(s.notebook.user_action.get() + 1)
+                == 0;
+            if !s.notebook.suppress.get() && s.can_interact() && s.notebook.editor.is_editable() {
                 s.notebook.capture_selection();
-                if let Some(n) = s.notebook.draft.borrow().as_ref() {
-                    s.notebook.history.borrow_mut().begin(n);
+                let moved = outermost && s.notebook.interrupted.take();
+                let resumed = outermost && s.notebook.continuing.replace(false);
+                if let Some(session) = s.notebook.session.borrow_mut().as_mut() {
+                    if moved {
+                        session.seal();
+                    }
+                    if resumed {
+                        session.resume();
+                    } else {
+                        session.begin();
+                    }
                 }
             }
         });
         let weak = Rc::downgrade(self);
         buffer.connect_end_user_action(move |buffer| {
-            if let Some(s) = weak.upgrade()
-                && s.notebook.editor.buffer() == *buffer
-                && !s.notebook.suppress.get()
-                && s.can_interact()
-                && s.notebook.editor.is_editable()
-            {
+            let Some(s) = weak
+                .upgrade()
+                .filter(|s| s.notebook.editor.buffer() == *buffer)
+            else {
+                return;
+            };
+            let depth = &s.notebook.user_action;
+            depth.set(depth.get().saturating_sub(1));
+            if !s.notebook.suppress.get() && s.can_interact() && s.notebook.editor.is_editable() {
                 s.notebook.capture_selection();
-                if let Some(n) = s.notebook.draft.borrow().as_ref() {
-                    s.notebook.history.borrow_mut().end(n);
+                if let Some(session) = s.notebook.session.borrow_mut().as_mut() {
+                    session.end();
+                }
+                if depth.get() == 0 {
+                    s.notebook.continuing.set(true);
+                    s.notebook.action_now.set(true);
+                    s.expire_continuation();
                 }
                 s.queue_connections();
             }
@@ -166,6 +236,28 @@ impl Shell {
                 s.queue_connections();
             }
         });
+        // A paste is input of its own. Requesting one interrupts typing (see
+        // `wire_notebook_editing`), but it arrives whenever the clipboard
+        // answers, possibly after more typing or while a composition is
+        // showing. GTK reports it right after its action: make that action a
+        // step of its own, then end it.
+        let weak = Rc::downgrade(self);
+        buffer.connect_paste_done(move |buffer, _| {
+            if let Some(s) = weak
+                .upgrade()
+                .filter(|s| s.notebook.editor.buffer() == *buffer)
+            {
+                if s.notebook.action_now.take()
+                    && let Some(session) = s.notebook.session.borrow_mut().as_mut()
+                {
+                    session.separate();
+                }
+                s.notebook.interrupt_input();
+                s.notebook.tags_dirty.set(true);
+                s.notebook_changed();
+                s.queue_connections();
+            }
+        });
         let weak = Rc::downgrade(self);
         buffer.connect_mark_set(move |buffer, _, mark| {
             if mark
@@ -177,10 +269,37 @@ impl Shell {
                 && s.can_interact()
                 && !s.notebook.suppress.get()
             {
+                // Typing moves the caret without this signal; GTK emits it for
+                // navigation, clicks and selection. Moving away and back must
+                // still end the typing group.
+                if s.notebook.user_action.get() == 0 {
+                    s.notebook.interrupt_input();
+                }
                 s.notebook.cancel_restore();
                 s.notebook_changed();
                 s.queue_connections();
             }
+        });
+    }
+
+    /// Keep `continuing` until GTK has finished the current event, or until an
+    /// ongoing composition ends. A high-priority idle runs before GTK
+    /// dispatches the next event.
+    fn expire_continuation(self: &Rc<Self>) {
+        if self.notebook.continuation_expiry.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            if let Some(s) = weak.upgrade() {
+                let n = &s.notebook;
+                n.continuation_expiry.set(false);
+                n.action_now.set(false);
+                if !n.composing.get() {
+                    n.continuing.set(false);
+                }
+            }
+            glib::ControlFlow::Break
         });
     }
 
@@ -190,7 +309,7 @@ impl Shell {
             && self.window.visible_dialog().is_none()
     }
 
-    pub(in crate::desktop::shell) fn wire_reference_name(self: &Rc<Self>, name: &gtk::Entry) {
+    pub(in crate::desktop::shell) fn wire_passage_name(self: &Rc<Self>, name: &gtk::Entry) {
         name.set_enable_undo(false);
         let menu = gio::Menu::new();
         menu.append(Some("Undo notebook change"), Some("notebook.undo"));
@@ -221,7 +340,7 @@ impl Shell {
             if let Some(s) = weak.upgrade()
                 && !weak_name
                     .upgrade()
-                    .is_some_and(|entry| s.reference_name_accepts_input(&entry, serial))
+                    .is_some_and(|entry| s.passage_name_accepts_input(&entry, serial))
             {
                 editable.stop_signal_emission_by_name("insert-text");
             }
@@ -232,14 +351,14 @@ impl Shell {
             if let Some(s) = weak.upgrade()
                 && !weak_name
                     .upgrade()
-                    .is_some_and(|entry| s.reference_name_accepts_input(&entry, serial))
+                    .is_some_and(|entry| s.passage_name_accepts_input(&entry, serial))
             {
                 editable.stop_signal_emission_by_name("delete-text");
             }
         });
     }
 
-    pub(in crate::desktop::shell) fn reference_name_accepts_input(
+    pub(in crate::desktop::shell) fn passage_name_accepts_input(
         &self,
         entry: &gtk::Entry,
         serial: u64,
@@ -248,7 +367,7 @@ impl Shell {
             && self.notebook_accepts_input()
             && self
                 .notebook
-                .reference_names
+                .passage_names
                 .borrow()
                 .iter()
                 .any(|(_, live)| live == entry)
@@ -264,8 +383,12 @@ impl Shell {
             self.notebook.tags_present.set(false);
         }
         self.notebook.capture_selection();
-        let result = if let Some(n) = self.notebook.draft.borrow_mut().as_mut() {
-            self.notebook.history.borrow_mut().edit(n, start, end, text)
+        let moved = self.notebook.user_action.get() == 0 && self.notebook.interrupted.take();
+        let result = if let Some(session) = self.notebook.session.borrow_mut().as_mut() {
+            if moved {
+                session.seal();
+            }
+            session.edit(start, end, text)
         } else {
             return false;
         };
@@ -281,24 +404,18 @@ impl Shell {
         if !n.editor.is_editable() || !self.can_interact() {
             return;
         }
-        if !(if redo {
-            n.history.borrow().can_redo()
-        } else {
-            n.history.borrow().can_undo()
-        }) {
-            return;
-        }
-        let Some((edits, cursor, selection)) = n.draft.borrow_mut().as_mut().map(|draft| {
-            let edits = n.history.borrow_mut().undo(draft, redo);
-            (edits, draft.cursor, draft.selection)
+        let Some((replay, cursor, selection)) = n.session.borrow_mut().as_mut().and_then(|e| {
+            let replay = if redo { e.redo() } else { e.undo() }?;
+            Some((replay, e.notebook().cursor, e.notebook().selection))
         }) else {
             return;
         };
         n.tags_dirty.set(true);
         n.cancel_restore();
+        n.interrupt_input();
         n.suppress.set(true);
         let buffer = n.editor.buffer();
-        for edit in edits {
+        for edit in replay.edits {
             buffer.delete(
                 &mut buffer.iter_at_offset(edit.start),
                 &mut buffer.iter_at_offset(edit.start + edit.removed),
@@ -310,9 +427,11 @@ impl Shell {
             &buffer.iter_at_offset(selection),
         );
         n.suppress.set(false);
-        self.reconcile_pending_passages();
         self.notebook_changed();
-        self.render_references();
+        if replay.metadata {
+            self.reconcile_pending_passages();
+            self.render_passages();
+        }
         self.queue_connections();
     }
 
@@ -343,13 +462,12 @@ impl Shell {
         let editable = n.editor.is_editable() && self.can_interact();
         let buffer = n.editor.buffer();
         let linked = n
-            .draft
-            .borrow()
-            .as_ref()
+            .draft()
+            .as_deref()
             .is_some_and(|d| d.section_at(buffer.cursor_position()).is_some());
         for (name, enabled) in [
-            ("undo", editable && n.history.borrow().can_undo()),
-            ("redo", editable && n.history.borrow().can_redo()),
+            ("undo", editable && n.can_undo()),
+            ("redo", editable && n.can_redo()),
             ("cut", editable && buffer.has_selection()),
             ("copy", buffer.has_selection()),
             ("paste", editable),
@@ -367,28 +485,45 @@ impl Shell {
         }
     }
 
-    pub(in crate::desktop::shell) fn notebook_metadata(
+    /// Change saved passages or connections through the notebook's history,
+    /// then bring pending modes, autosave and decorations up to date. Errors
+    /// are shown to the reader and return `None`.
+    pub(in crate::desktop::shell) fn notebook_edit<T>(
         self: &Rc<Self>,
-        change: impl FnOnce(&mut Notebook) -> readero::document::Result<()>,
-    ) -> bool {
+        change: impl FnOnce(&mut Editor) -> readero::document::Result<T>,
+    ) -> Option<T> {
         self.notebook.tags_dirty.set(true);
         self.notebook.capture_selection();
+        let moved = self.notebook.interrupted.take();
         let result = {
-            let mut draft = self.notebook.draft.borrow_mut();
-            let Some(n) = draft.as_mut() else {
-                return false;
-            };
-            self.notebook.history.borrow_mut().metadata(n, change)
+            let mut session = self.notebook.session.borrow_mut();
+            let session = session.as_mut()?;
+            if moved {
+                session.seal();
+            }
+            change(session)
         };
-        if let Err(error) = result {
-            self.toast(&error.to_string());
-            return false;
-        }
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.toast(&error.to_string());
+                return None;
+            }
+        };
         self.reconcile_pending_passages();
         self.notebook_changed();
         self.queue_connections();
         self.refresh_notebook_actions();
-        true
+        Some(value)
+    }
+
+    /// Build a native-check fixture the reader cannot create directly.
+    #[cfg(feature = "smoke")]
+    pub(in crate::desktop::shell) fn notebook_fixture<T>(
+        self: &Rc<Self>,
+        change: impl FnOnce(&mut Notebook) -> readero::document::Result<T>,
+    ) -> Option<T> {
+        self.notebook_edit(|e| e.fixture(change))
     }
 
     pub(in crate::desktop::shell) fn queue_connections(self: &Rc<Self>) {
@@ -417,7 +552,7 @@ impl Shell {
         let buffer = n.editor.buffer();
         let tag = buffer.tag_table().lookup("passage-connection").unwrap();
 
-        let (sections, active) = n.draft.borrow().as_ref().map_or_else(
+        let (sections, active) = n.draft().as_deref().map_or_else(
             || (Vec::new(), None),
             |d| {
                 (
@@ -546,15 +681,14 @@ impl Shell {
                 });
                 let button = &source.widget;
                 let label = if passages.len() == 1 {
-                    n.draft
-                        .borrow()
-                        .as_ref()
-                        .and_then(|draft| draft.references.iter().find(|r| r.id == passages[0]))
-                        .map(|reference| {
+                    n.draft()
+                        .as_deref()
+                        .and_then(|draft| draft.passages.iter().find(|r| r.id == passages[0]))
+                        .map(|saved| {
                             format!(
                                 "Open connected passage: {} — {}",
-                                reference.label,
-                                reference.locator.label()
+                                saved.label,
+                                saved.locator.label()
                             )
                         })
                         .unwrap_or_else(|| "Open connected passage".into())
@@ -587,14 +721,14 @@ impl Shell {
             }
         });
         let active_key = active.as_ref().map(|section| {
-            let draft = n.draft.borrow();
+            let draft = n.draft();
             let labels = section
                 .passages
                 .iter()
                 .filter_map(|id| {
                     draft
-                        .as_ref()?
-                        .references
+                        .as_deref()?
+                        .passages
                         .iter()
                         .find(|r| &r.id == id)
                         .map(|r| (r.id.clone(), r.label.clone()))
@@ -617,24 +751,23 @@ impl Shell {
             n.connection_bar
                 .append(&text("Passages for this section", "caption"));
             for id in section.passages {
-                let reference = n
-                    .draft
-                    .borrow()
-                    .as_ref()
-                    .and_then(|d| d.references.iter().find(|r| r.id == id))
+                let saved = n
+                    .draft()
+                    .as_deref()
+                    .and_then(|d| d.passages.iter().find(|r| r.id == id))
                     .cloned();
-                let Some(reference) = reference else {
+                let Some(saved) = saved else {
                     continue;
                 };
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 3);
                 let label = gtk::Label::builder()
-                    .label(&reference.label)
+                    .label(&saved.label)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .max_width_chars(24)
                     .build();
                 let open = gtk::Button::builder()
                     .child(&label)
-                    .tooltip_text(&reference.label)
+                    .tooltip_text(&saved.label)
                     .build();
                 open.set_focus_on_click(false);
                 open.set_hexpand(true);
@@ -654,8 +787,8 @@ impl Shell {
                 let section_id = section.id.clone();
                 remove.connect_clicked(move |_| {
                     if let Some(s) = weak.upgrade() {
-                        s.notebook_metadata(|d| {
-                            d.disconnect(&section_id, &id);
+                        s.notebook_edit(|e| {
+                            e.disconnect(&section_id, &id);
                             Ok(())
                         });
                     }

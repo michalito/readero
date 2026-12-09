@@ -1,12 +1,14 @@
-//! Captured source ranges. A reading locator alone never claims an exact quote.
+//! Quotations: source text captured from a selection, with the range it came
+//! from. A reading locator alone never claims an exact quote.
 use crate::document::{Anchor, Error, Locator, Result};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_QUOTE_BYTES: usize = 64 * 1024;
 pub const MAX_PDF_PAGES: usize = 32;
 
+/// The exact words selected in the source and where they were.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Passage {
+pub struct Quotation {
     pub quote: String,
     #[serde(default)]
     pub revision: String,
@@ -41,13 +43,16 @@ pub struct PdfFragment {
     pub suffix: String,
 }
 
+/// A selection as the reader captured it: a quotation and a point locator
+/// for navigation. The reader's script names the quotation `passage`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Capture {
     pub locator: Locator,
-    pub passage: Passage,
+    #[serde(rename = "passage")]
+    pub quotation: Quotation,
 }
 
-impl Passage {
+impl Quotation {
     pub fn validate(&self, locator: &Locator) -> Result<()> {
         locator.validate()?;
         let text_ok = |text: &str| !text.contains('\0');

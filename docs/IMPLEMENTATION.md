@@ -1,6 +1,136 @@
 # Implementation and quality record
 
-Updated 10 November 2026 · Readero 0.1.1 personal preview
+Updated 9 December 2026 · Readero 0.1.1 personal preview
+
+## Notebook editing review · 9 December 2026
+
+This review covers how notebook text, saved passages and connections change
+while a notebook is open. `notebook::Editor` now owns a loaded notebook
+together with its undo history. The pane reads the notebook through it and
+changes it only through its operations: text splices inside user actions,
+saving a location or a quotation, renaming, retargeting after recovery or
+relink, connecting, disconnecting and removing. The history is private to the
+module. Previously the pane held the notebook and the history in two cells that
+every caller had to pair, and metadata changes were closures given the whole
+notebook, so nothing but a comment kept them from changing text outside the
+history. A smoke-only fixture hook keeps that closure form for native checks
+that need states the reader cannot create, and it refuses to change text.
+
+Three defects were reproduced against the previous code before they were
+fixed:
+
+- Every keystroke was its own undo step, and the history keeps 100 steps, so
+  Undo stepped back one character at a time and could not reach text typed
+  more than 100 keys earlier. Typing now coalesces as GTK's own text history
+  does, without a timer: typed text, Backspace runs and Delete runs chain while
+  the caret stays where the previous edit left it; whitespace after a word,
+  the word before it (for Backspace) or the next word (for Delete) starts a
+  new step, and a new line is always its own step. Moving the caret (even away
+  and back), replacing a selection, Undo, Redo and any passage or connection
+  operation end the step, including one that changes nothing or is refused;
+  the step Undo exposes never absorbs new typing. Coalescing stops at 100
+  characters so that scripts without spaces still undo in pieces; a single
+  paste of any length remains one step. A run that
+  would reach a section it did not start in begins a new step, which keeps
+  each step's recorded section bounds exact.
+- Typing over a whole connected section removed its connection. GTK deletes
+  the selection and inserts the key as two user actions within one key press;
+  an input method that shows composition deletes it when composition starts
+  and commits the composed text events later. The deletion removed the whole
+  section first, so the rule that a replacement keeps its connection held
+  only for paste. Even as one action, the second key landed at the section's
+  end, where insertion stays outside, leaving the connection on one
+  character. The pane now tells the editor when an action continues the
+  input that ended the previous one: an action begun before GTK finishes the
+  same event, or a commit while a composition that began in that event is
+  showing or as it ends. The editor then joins a deletion of the selection
+  with an insertion where it was into one replacement, provided nothing
+  happened in between. Cut, Delete, Backspace, a drag, a cancelled
+  composition, or any other input followed by typing are not continuations,
+  so the connection stays removed. A paste is input of its own: requesting
+  one (Ctrl+V, Shift+Insert, the menu or a middle click) ends the typing step
+  even if nothing arrives, and when GTK reports a delivered paste right after
+  its action, the editor makes that action a step of its own again, keeping
+  any interruption within it. It then no longer joins a typed word, a retyped
+  section or a composition's deletion. A paste that arrives while a connected
+  section is still selected replaces it in one action like any paste over a
+  selection, and keeps the connection on all of the pasted text, also when
+  GTK inserts it in pieces split at the copied text's formatting; this holds
+  even if the reader starts composing after requesting it. When the pane
+  cannot tell whether an insertion continues a deletion, it does not join
+  them, so the connection is dropped, as before. The keys that follow a
+  whole-section replacement extend it while the caret stays at the end of
+  the typed text. A new line, moving the caret or any other action ends the
+  replacement, so a following paragraph still does not acquire the
+  connection. Within one action, an interruption also keeps a deletion and a
+  later insertion apart.
+- Typing a passage name recorded one undo step per keystroke and re-validated
+  the whole notebook each time. Consecutive renames of the same passage are
+  now one step until another action, and a rename records only the label.
+
+The pane learns of caret movement from GTK's `mark-set` signal outside user
+actions, of the end of an event from a high-priority idle that runs before GTK
+dispatches the next one, and of composition from the text view's
+`preedit-changed` signal; focus loss, caret movement and Undo end a
+continuation, and focus loss ends the typing step as caret movement does. Under GTK 4.14's Python bindings, typing, Backspace and Delete
+emit no `mark-set` while navigation and selection do. The editor was also
+driven by X11 key events through a script that mirrors the pane's signal
+handling, with GTK's built-in input method and with the system's IBus module
+falling back without a daemon. Typing over a connected section, and composing
+a character over it with Ctrl+Shift+U or a dead key, kept the connection on
+the new text. Cut, Delete, Backspace, GTK's `selection.delete`, a drag to
+another widget, a cancelled composition, and a paste delivered late by an X11
+clipboard owner during a composition, each followed by typing, left it
+removed. A paste after retyping, also of formatted text that GTK inserts in
+pieces, and Ctrl+V with an empty clipboard did not extend the retyped section; with no composition shown, the cancelled sequence left the selection
+for the key to replace. Retyping a section, leaving the editor and typing on
+returning did not extend the section. The native app was not run.
+
+Undo and Redo now report whether passages or connections changed, and the
+saved-passage list is rebuilt only then; a text-only Undo used to rebuild every
+row. Recovery and relink share one retarget operation that refuses a passage
+whose quotation or location changed since it was read; relink previously
+compared the quotation only.
+
+The independent review found that a caret moved away and back, and operations
+that changed nothing, left a typing step or a retyped section open, and that a
+refused smoke fixture could leave the editing context invalid. All three were
+reproduced and fixed, with regression tests. Its re-check found the same gap
+for a rename followed by a caret moved away and back, and for a caret moved
+within an action; any change of caret or selection that an edit did not cause
+now ends the step, the rename group and the retyped section. The second
+to fourth re-checks observed GTK's two-action replacement with real key
+events, for a key press and for an input-method composition, and found that
+recognising explicit deletions instead let a drag or a cancelled composition
+revive a connection; that led to the design above. The fifth found that
+focus loss did not end retyping and that a late paste during a composition
+was joined. The sixth found that a paste after retyping joined the typed word
+and the section, and that a paste GTK inserts in pieces escaped separation.
+The seventh found that a refused paste could separate the action before it,
+that a separated step kept the wrong caret for Redo, and that a section kept
+growing within an action after an interruption. The eighth found that
+separation forgot such interruptions and that a deletion and an insertion
+could pair across one. All are fixed.
+
+The core suite passes with 99 tests. The history tests moved to
+`tests/notebook_editor.rs` and now drive the editor, typing over a selection
+as GTK does. Sixteen are new, including
+a model-based test that applies random typing, Backspace and Delete runs,
+selection replacement, retyping of sections, connections and renames over 60
+seeds, validating after every action, and checks that each Undo lands on a
+state seen after some action, in reverse order, and that Redo returns to the
+end. Removing the section guard on coalescing, or recording the second splice's
+sections for a merged step, makes it fail. Formatting and strict Clippy pass
+for all targets with the smoke feature. The desktop executable was
+type-checked only; the native smoke flows, which drive these code paths
+through GTK, were not run for this change.
+
+Code names now follow the glossary in CONTEXT.md: a notebook's
+`SavedPassage`s (previously `Reference`), each with an optional `Quotation`
+(previously `Passage`), and the sections connected to them. Stored notebooks
+and the reader script keep the payload v2 keys `references` and `passage`; a
+test pins them. Labels shown in the app are unchanged, because the
+accessibility checks find controls by them.
 
 ## Publication pipeline review · 10 November 2026
 
@@ -478,7 +608,7 @@ The [PRD](MVP_PRD.md) remains the acceptance baseline. This preview is ready for
 ## Module ownership
 
 - `document.rs` defines durable identity, settings, locators, and validation.
-- `notebook.rs` and `notebook/history.rs` define the versioned notebook, selected sections, references, validation, and shared text/connection undo. `passage.rs` defines precise quotation targets and exact contextual matching. `desktop/shell/notebook.rs` owns the live editor, responsive layout, asynchronous loading and save presentation; its editing and passages modules own native interaction. The existing reading-state worker retains and persists drafts.
+- `notebook.rs` defines the versioned notebook, its saved passages and connected sections, and validation. `notebook/editor.rs` is the only way to change a loaded notebook; `notebook/history.rs` is its private, bounded undo history for text and connections, which coalesces typing by word. `passage.rs` defines quotations, their precise source ranges and exact contextual matching. `desktop/shell/notebook.rs` owns the live editor, responsive layout, asynchronous loading and save presentation; its editing and passages modules own native interaction. The existing reading-state worker retains and persists drafts.
 - `desktop/shell/opening.rs` owns candidate preparation, native readiness and cancellation, history/link requests, source watching, deferred reloads, and Home/Close transitions. Active reading state remains saveable until a replacement is ready; candidate failure retains the working reader. Its private state replaces the standalone save gate and caller-managed pending fields.
 - `reading_state.rs` owns save retries, provisional identity reconciliation, Locate, recents removal, and bookmark-save ordering on one worker. It holds the only session-to-identity map and reconciles every record before it reaches the store. Operations enter its queue before their replies are awaited, and retained snapshots are independent of reply delivery. The shell supplies stable positions, debounce timers, and presentation; it reads the latest save status instead of replaying status from delayed replies.
 - `state.rs` owns schema v3 and the SQLite implementation: a stateless repository for transactional record updates, notebooks, bookmarks, recents, and relinking. Identity resolves from stored data only (an id match beats a path match, and the stored path wins); columns are authoritative over the JSON payload. Reading state uses this implementation directly, including real temporary SQLite databases in its tests.

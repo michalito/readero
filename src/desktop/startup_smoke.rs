@@ -51,9 +51,8 @@ impl Shell {
                             && r.settings == original.settings)
                         && self
                             .notebook
-                            .draft
-                            .borrow()
-                            .as_ref()
+                            .draft()
+                            .as_deref()
                             .is_some_and(|n| n.text == "Keep my notes → café")
                 );
             }

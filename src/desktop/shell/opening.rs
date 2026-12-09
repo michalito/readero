@@ -1066,7 +1066,7 @@ impl Shell {
                         } else {
                             s.opening.closing.set(false);
                             s.notebook.panel.set_sensitive(true);
-                            s.notebook.editor.set_editable(s.notebook.draft.borrow().is_some());
+                            s.notebook.editor.set_editable(s.notebook.draft().is_some());
                             s.opening_controls(true);
                             if let Some(Surface::Reflow(reader)) = s.surface.borrow().as_ref() {
                                 reader.command(serde_json::json!({"type":"snapshot"}));
