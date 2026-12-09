@@ -91,26 +91,26 @@ impl Shell {
         settle(650).await;
         let mut checks = json!({});
         if restart {
-            let draft = self.notebook.draft.borrow().clone().unwrap();
+            let draft = self.notebook.draft().as_deref().cloned().unwrap();
             checks["passage_restart_keeps_text_quote_and_connection"] = json!(
                 draft.text == NOTES
-                    && draft.references.len() == 1
-                    && draft.references[0].passage.is_some()
+                    && draft.passages.len() == 1
+                    && draft.passages[0].quotation.is_some()
                     && draft.sections.len() == 1
-                    && draft.sections[0].passages == [draft.references[0].id.clone()]
+                    && draft.sections[0].passages == [draft.passages[0].id.clone()]
             );
-            if let Some(reference) = draft.references.first() {
+            if let Some(saved) = draft.passages.first() {
                 let expected =
                     std::fs::read(directory.parent().unwrap().join("recovered-reference.json"))
                         .ok()
                         .and_then(|bytes| {
-                            serde_json::from_slice::<readero::notebook::Reference>(&bytes).ok()
+                            serde_json::from_slice::<readero::notebook::SavedPassage>(&bytes).ok()
                         });
                 checks["recovered_target_survives_restart_exactly"] =
-                    json!(expected.as_ref() == Some(reference));
+                    json!(expected.as_ref() == Some(saved));
                 checks["recovered_target_restarts_without_contextual_scan"] =
-                    json!(self.target_verifies_directly(reference).await);
-                self.follow_saved_passage(&reference.id);
+                    json!(self.target_verifies_directly(saved).await);
+                self.follow_saved_passage(&saved.id);
                 settle(1200).await;
                 checks["passage_restart_navigates_and_highlights"] = json!(
                     self.passage_is_highlighted().await && self.window.visible_dialog().is_none()
@@ -140,26 +140,26 @@ impl Shell {
         settle(250).await;
         self.save_selected_passage();
         settle(650).await;
-        let captured = self.notebook.draft.borrow().clone().unwrap();
+        let captured = self.notebook.draft().as_deref().cloned().unwrap();
         checks["selected_quote_captured_exactly"] = json!(
             !expected.is_empty()
-                && captured.references.len() == 1
-                && captured.references[0]
-                    .passage
+                && captured.passages.len() == 1
+                && captured.passages[0]
+                    .quotation
                     .as_ref()
                     .is_some_and(|p| p.quote == expected)
         );
         checks["capture_keeps_notebook_text"] = json!(captured.text == NOTES);
-        let Some(reference) = captured.references.first().cloned() else {
+        let Some(saved) = captured.passages.first().cloned() else {
             self.snapshot(&directory.join("capture-failed.png")).await;
             return checks;
         };
         checks["saved_source_location_is_visible"] = json!(has_label(
-            &self.notebook.references,
-            &reference.locator.label()
+            &self.notebook.passage_list,
+            &saved.locator.label()
         ));
         checks.as_object_mut().unwrap().extend(
-            self.check_passage_lifecycle(&reference)
+            self.check_passage_lifecycle(&saved)
                 .await
                 .as_object()
                 .unwrap()
@@ -167,22 +167,22 @@ impl Shell {
         );
         // Put the original passage outside the visible list viewport. Saving
         // it again must reveal that exact row without disturbing the notes.
-        self.notebook_metadata(|d| {
+        self.notebook_fixture(|d| {
             for index in 0..20 {
-                d.references.push(readero::notebook::Reference {
+                d.passages.push(readero::notebook::SavedPassage {
                     id: format!("scroll-fixture-{index}"),
                     label: format!("Scroll fixture {index}"),
-                    locator: reference.locator.clone(),
-                    passage: None,
+                    locator: saved.locator.clone(),
+                    quotation: None,
                 });
             }
             Ok(())
         });
-        self.render_references();
+        self.render_passages();
         settle(200).await;
         let list_adjustment = self
             .notebook
-            .references
+            .passage_list
             .ancestor(gtk::ScrolledWindow::static_type())
             .and_downcast::<gtk::ScrolledWindow>()
             .expect("saved passage scroll area")
@@ -200,27 +200,19 @@ impl Shell {
         );
         self.save_selected_passage();
         settle(400).await;
-        checks["identical_selection_deduplicated"] = json!(
-            self.notebook
-                .draft
-                .borrow()
-                .as_ref()
-                .unwrap()
-                .references
-                .len()
-                == 21
-        );
+        checks["identical_selection_deduplicated"] =
+            json!(self.notebook.draft().as_deref().unwrap().passages.len() == 21);
         checks["duplicate_capture_selects_existing_passage"] = json!(
             self.notebook
-                .references
+                .passage_list
                 .selected_row()
                 .is_some_and(|row| row.index() == 0)
         );
         checks["duplicate_capture_reveals_existing_passage"] = json!(
             self.notebook
-                .references
+                .passage_list
                 .row_at_index(0)
-                .and_then(|row| row.compute_bounds(&self.notebook.references))
+                .and_then(|row| row.compute_bounds(&self.notebook.passage_list))
                 .is_some_and(|bounds| f64::from(bounds.y()) >= list_adjustment.value()
                     && f64::from(bounds.y() + bounds.height())
                         <= list_adjustment.value() + list_adjustment.page_size())
@@ -232,17 +224,17 @@ impl Shell {
             ) == notebook_selection
         );
         checks["location_only_passage_is_distinguished"] =
-            json!(has_label(&self.notebook.references, "no quotation"));
-        self.notebook_metadata(|d| {
-            d.references.retain(|r| r.id == reference.id);
+            json!(has_label(&self.notebook.passage_list, "no quotation"));
+        self.notebook_fixture(|d| {
+            d.passages.retain(|r| r.id == saved.id);
             Ok(())
         });
-        self.render_references();
+        self.render_passages();
         let end = NOTES
             .find('\n')
             .map(|at| NOTES[..at].chars().count() as i32)
             .unwrap();
-        self.begin_passage_connection(&reference.id);
+        self.begin_passage_connection(&saved.id);
         self.settled_connections().await;
         checks["connection_controls_do_not_wait_for_background_layout"] =
             json!(has_label(&self.notebook.panel, "Connect notes"));
@@ -251,24 +243,24 @@ impl Shell {
         settle(250).await;
         let section = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
+            .draft()
+            .as_deref()
             .unwrap()
             .sections
             .first()
             .cloned();
-        checks["selected_notes_connected"] =
-            json!(section.as_ref().is_some_and(|s| s.start == 0
-                && s.end == end
-                && s.passages == [reference.id.clone()]));
+        checks["selected_notes_connected"] = json!(
+            section
+                .as_ref()
+                .is_some_and(|s| s.start == 0 && s.end == end && s.passages == [saved.id.clone()])
+        );
         let Some(section) = section else {
             return checks;
         };
         let expected_source = format!(
             "Open connected passage: {} — {}",
-            reference.label,
-            reference.locator.label()
+            saved.label,
+            saved.locator.label()
         );
         checks["section_source_names_passage_and_location"] =
             json!(click_button(&self.notebook.panel, &expected_source));
@@ -278,13 +270,12 @@ impl Shell {
         buffer.insert(&mut buffer.start_iter(), "Before. ");
         buffer.end_user_action();
         checks["insertion_before_moves_section"] =
-            json!(self.notebook.draft.borrow().as_ref().unwrap().sections[0].start == 8);
+            json!(self.notebook.draft().as_deref().unwrap().sections[0].start == 8);
         self.notebook_undo(false);
         checks["undo_keeps_text_and_range_together"] = json!(
             self.notebook
-                .draft
-                .borrow()
-                .as_ref()
+                .draft()
+                .as_deref()
                 .is_some_and(|d| d.text == NOTES && d.sections == [section.clone()])
         );
         buffer.begin_user_action();
@@ -293,9 +284,8 @@ impl Shell {
         buffer.end_user_action();
         checks["replacement_preserves_connection"] = json!(
             self.notebook
-                .draft
-                .borrow()
-                .as_ref()
+                .draft()
+                .as_deref()
                 .is_some_and(|d| d.sections.len() == 1
                     && d.sections[0].end == 18
                     && d.sections[0].passages == section.passages)
@@ -304,9 +294,8 @@ impl Shell {
         self.notebook_undo(true);
         checks["redo_preserves_replacement_connection"] = json!(
             self.notebook
-                .draft
-                .borrow()
-                .as_ref()
+                .draft()
+                .as_deref()
                 .is_some_and(|d| d.text.starts_with("Rewritten thought.") && d.sections.len() == 1)
         );
         self.notebook_undo(false);
@@ -315,17 +304,15 @@ impl Shell {
         buffer.end_user_action();
         checks["deleting_linked_text_keeps_saved_passage"] = json!(
             self.notebook
-                .draft
-                .borrow()
-                .as_ref()
-                .is_some_and(|d| d.sections.is_empty() && d.references.len() == 1)
+                .draft()
+                .as_deref()
+                .is_some_and(|d| d.sections.is_empty() && d.passages.len() == 1)
         );
         self.notebook_undo(false);
         checks["undo_restores_deleted_section"] = json!(
             self.notebook
-                .draft
-                .borrow()
-                .as_ref()
+                .draft()
+                .as_deref()
                 .is_some_and(|d| d.text == NOTES && d.sections == [section.clone()])
         );
         self.turn(true);
@@ -341,7 +328,7 @@ impl Shell {
         checks["back_restores_prior_reading_position"] =
             json!(self.record_for_save().and_then(|r| r.locator) == before);
         checks["navigation_clears_passage_highlight"] = json!(!self.passage_is_highlighted().await);
-        self.follow_saved_passage(&reference.id);
+        self.follow_saved_passage(&saved.id);
         self.turn(true);
         settle(900).await;
         checks["new_navigation_cancels_pending_passage"] =
@@ -350,7 +337,7 @@ impl Shell {
             let mode = self.current.borrow().as_ref().unwrap().settings.mode;
             self.change_settings(|settings| settings.mode = Mode::Pages);
             settle(500).await;
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(800).await;
             self.passage_script(
                 r#"JSON.stringify((() => {
@@ -363,7 +350,7 @@ impl Shell {
             settle(400).await;
             checks["source_keyboard_navigation_clears_highlight"] =
                 json!(!self.passage_is_highlighted().await);
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(700).await;
             self.select_source_fixture().await;
             settle(150).await;
@@ -391,7 +378,7 @@ impl Shell {
             // Never synthesize input on an existing desktop session. The
             // wrapper marks only its own private Xvfb runs for this fixture.
             if std::env::var_os("READERO_SMOKE_PRIVATE_X11").is_some() {
-                self.follow_saved_passage(&reference.id);
+                self.follow_saved_passage(&saved.id);
                 settle(650).await;
                 if let Some(Surface::Reflow(reader)) = self.surface.borrow().as_ref() {
                     reader.view.grab_focus();
@@ -431,7 +418,7 @@ impl Shell {
             }
             self.change_settings(|settings| settings.mode = Mode::Scroll);
             settle(650).await;
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(700).await;
             checks["continuous_programmatic_passage_restore_keeps_highlight"] =
                 json!(self.passage_is_highlighted().await);
@@ -489,7 +476,7 @@ impl Shell {
                 settings.mode = Mode::Pages;
                 settings.pdf_sizing = "page".into();
             });
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(800).await;
             pdf.next();
             settle(350).await;
@@ -498,7 +485,7 @@ impl Shell {
             let (serial, available, sensitive, _) = self.notebook.capture_probe();
             checks["pdf_saved_follow_fixture_has_different_source_selection"] =
                 json!(available && sensitive);
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(650).await;
             let (new_serial, available, sensitive, _) = self.notebook.capture_probe();
             checks["pdf_saved_follow_invalidates_previous_capture"] =
@@ -540,7 +527,7 @@ impl Shell {
                     .await
                     .unwrap();
             }
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(800).await;
             pdf.view.select_all();
             settle(100).await;
@@ -562,7 +549,7 @@ impl Shell {
             checks["pdf_keyboard_navigation_prevents_stale_capture"] =
                 json!(!self.notebook.capture_probe().3);
             settle(200).await;
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(800).await;
             checks["pdf_programmatic_passage_restore_keeps_highlight"] =
                 json!(pdf.passage_highlighted());
@@ -575,7 +562,7 @@ impl Shell {
             settle(250).await;
             checks["pdf_keyboard_return_does_not_restore_old_highlight"] =
                 json!(!pdf.passage_highlighted());
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             pdf.view
                 .emit_scroll(gtk::ScrollType::PageForward, gtk::Orientation::Vertical);
             settle(800).await;
@@ -591,7 +578,7 @@ impl Shell {
                 ("vertical", pdf.scroll.vadjustment()),
                 ("horizontal", pdf.scroll.hadjustment()),
             ] {
-                self.follow_saved_passage(&reference.id);
+                self.follow_saved_passage(&saved.id);
                 settle(800).await;
                 pdf.view.select_all();
                 settle(100).await;
@@ -617,7 +604,7 @@ impl Shell {
                 self.save_selected_passage();
                 checks[format!("pdf_{axis}_scrollbar_prevents_stale_capture")] =
                     json!(!self.notebook.capture_probe().3);
-                self.follow_saved_passage(&reference.id);
+                self.follow_saved_passage(&saved.id);
                 settle(800).await;
                 checks[format!("pdf_{axis}_scrollbar_programmatic_restore_keeps_highlight")] =
                     json!(pdf.passage_highlighted());
@@ -626,7 +613,7 @@ impl Shell {
                 adjustment.set_value(before);
                 checks[format!("pdf_{axis}_scrollbar_return_does_not_restore_highlight")] =
                     json!(!pdf.passage_highlighted());
-                self.follow_saved_passage(&reference.id);
+                self.follow_saved_passage(&saved.id);
                 move_adjustment();
                 settle(800).await;
                 checks[format!("pdf_{axis}_scrollbar_cancels_pending_passage")] =
@@ -642,11 +629,10 @@ impl Shell {
         self.attach_passage();
         let second = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
+            .draft()
+            .as_deref()
             .unwrap()
-            .references
+            .passages
             .last()
             .unwrap()
             .id
@@ -679,7 +665,7 @@ impl Shell {
         }
         settle(200).await;
         checks["one_section_accepts_multiple_passages"] = json!(
-            self.notebook.draft.borrow().as_ref().unwrap().sections[0]
+            self.notebook.draft().as_deref().unwrap().sections[0]
                 .passages
                 .len()
                 == 2
@@ -699,9 +685,9 @@ impl Shell {
             click_button(&picker, "Cancel");
         }
         settle(200).await;
-        self.notebook_metadata(|d| {
+        self.notebook_fixture(|d| {
             d.sections.clear();
-            d.connect(0, 2, &reference.id)?;
+            d.connect(0, 2, &saved.id)?;
             d.connect(3, 5, &second)
         });
         settle(200).await;
@@ -741,25 +727,24 @@ impl Shell {
         settle(200).await;
         checks["deleting_passage_preserves_prose_and_other_connections"] = json!(
             self.notebook
-                .draft
-                .borrow()
-                .as_ref()
+                .draft()
+                .as_deref()
                 .is_some_and(|d| d.text == NOTES
-                    && d.references.len() == 1
-                    && d.sections[0].passages == [reference.id.clone()])
+                    && d.passages.len() == 1
+                    && d.sections[0].passages == [saved.id.clone()])
         );
-        self.notebook_metadata(|d| {
-            let passage = d.references[0].passage.as_mut().unwrap();
-            passage
+        self.notebook_fixture(|d| {
+            let quotation = d.passages[0].quotation.as_mut().unwrap();
+            quotation
                 .quote
-                .replace_range(..passage.quote.chars().next().unwrap().len_utf8(), "§");
-            if let readero::passage::Target::Pdf { fragments } = &mut passage.target {
+                .replace_range(..quotation.quote.chars().next().unwrap().len_utf8(), "§");
+            if let readero::passage::Target::Pdf { fragments } = &mut quotation.target {
                 let quote = &mut fragments[0].quote;
                 quote.replace_range(..quote.chars().next().unwrap().len_utf8(), "§");
             }
             Ok(())
         });
-        self.follow_saved_passage(&reference.id);
+        self.follow_saved_passage(&saved.id);
         settle(800).await;
         let missing = self
             .window
@@ -769,15 +754,7 @@ impl Shell {
             missing
                 .as_ref()
                 .is_some_and(|d| d.heading().as_deref() == Some("Passage needs relinking"))
-                && self
-                    .notebook
-                    .draft
-                    .borrow()
-                    .as_ref()
-                    .unwrap()
-                    .sections
-                    .len()
-                    == 1
+                && self.notebook.draft().as_deref().unwrap().sections.len() == 1
         );
         if let Some(missing) = missing {
             click_button(&missing, "Relink to selected text");
@@ -802,19 +779,18 @@ impl Shell {
             click_button(&relink, "Cancel");
         }
         settle(150).await;
-        let missing_reference =
-            self.notebook.draft.borrow().as_ref().unwrap().references[0].clone();
+        let missing_reference = self.notebook.draft().as_deref().unwrap().passages[0].clone();
         checks["relink_cancel_leaves_normal_capture_mode"] = json!(
             !self.notebook.relink_pending()
                 && missing_reference
-                    .passage
+                    .quotation
                     .as_ref()
                     .unwrap()
                     .quote
                     .starts_with('§')
         );
         for dismissal in ["close", "escape_pending"] {
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(650).await;
             if let Some(dialog) = self
                 .window
@@ -850,18 +826,18 @@ impl Shell {
                 !self.notebook.relink_pending()
                     && !self.notebook.capture_probe().3
                     && self.window.visible_dialog().is_none()
-                    && self.notebook.draft.borrow().as_ref().unwrap().references
+                    && self.notebook.draft().as_deref().unwrap().passages
                         == [missing_reference.clone()]
             );
         }
         if matches!(self.surface.borrow().as_ref(), Some(Surface::Reflow(_))) {
             let mut other = missing_reference.clone();
             other.id = "other-relink-intent".into();
-            self.notebook_metadata(|d| {
-                d.references.push(other.clone());
+            self.notebook_fixture(|d| {
+                d.passages.push(other.clone());
                 Ok(())
             });
-            self.follow_saved_passage(&reference.id);
+            self.follow_saved_passage(&saved.id);
             settle(600).await;
             if let Some(dialog) = self
                 .window
@@ -892,12 +868,12 @@ impl Shell {
                 self.window.visible_dialog().is_none()
                     && !self.notebook.capture_probe().3
                     && self.notebook.relink_pending()
-                    && self.notebook.draft.borrow().as_ref().unwrap().references
+                    && self.notebook.draft().as_deref().unwrap().passages
                         == [missing_reference.clone(), other.clone()]
             );
             self.cancel_pending_connection();
-            self.notebook_metadata(|d| {
-                d.references.retain(|r| r.id != other.id);
+            self.notebook_fixture(|d| {
+                d.passages.retain(|r| r.id != other.id);
                 Ok(())
             });
         }
@@ -907,20 +883,11 @@ impl Shell {
         settle(350).await;
         checks["ordinary_capture_after_cancel_adds_without_relinking"] = json!(
             self.window.visible_dialog().is_none()
-                && self
-                    .notebook
-                    .draft
-                    .borrow()
-                    .as_ref()
-                    .unwrap()
-                    .references
-                    .len()
-                    == 2
-                && self.notebook.draft.borrow().as_ref().unwrap().references[0]
-                    == missing_reference
+                && self.notebook.draft().as_deref().unwrap().passages.len() == 2
+                && self.notebook.draft().as_deref().unwrap().passages[0] == missing_reference
         );
         self.notebook_undo(false);
-        self.follow_saved_passage(&reference.id);
+        self.follow_saved_passage(&saved.id);
         settle(650).await;
         if let Some(dialog) = self
             .window
@@ -942,22 +909,18 @@ impl Shell {
             click_button(&relink, "Replace passage with this selection");
         }
         settle(200).await;
-        checks["explicit_relink_preserves_identity_and_connections"] = json!(
-            self.notebook
-                .draft
-                .borrow()
-                .as_ref()
-                .is_some_and(|d| d.references[0] == reference
-                    && d.sections[0].passages == [reference.id.clone()])
-        );
+        checks["explicit_relink_preserves_identity_and_connections"] =
+            json!(self.notebook.draft().as_deref().is_some_and(
+                |d| d.passages[0] == saved && d.sections[0].passages == [saved.id.clone()]
+            ));
         checks["relink_new_target_has_no_old_failure"] =
-            json!(!self.notebook.passage_mode_probe(&reference.id).2);
+            json!(!self.notebook.passage_mode_probe(&saved.id).2);
         self.notebook_undo(false);
         checks["relink_undo_restores_failed_target_status"] =
-            json!(self.notebook.passage_mode_probe(&reference.id).2);
+            json!(self.notebook.passage_mode_probe(&saved.id).2);
         checks["relink_is_undoable"] = json!(
-            self.notebook.draft.borrow().as_ref().unwrap().references[0]
-                .passage
+            self.notebook.draft().as_deref().unwrap().passages[0]
+                .quotation
                 .as_ref()
                 .unwrap()
                 .quote
@@ -965,18 +928,18 @@ impl Shell {
         );
         self.notebook_undo(true);
         checks["relink_redo_restores_verified_target_status"] =
-            json!(!self.notebook.passage_mode_probe(&reference.id).2);
+            json!(!self.notebook.passage_mode_probe(&saved.id).2);
         self.notebook_undo(false);
-        self.notebook_metadata(|d| {
-            d.references[0].label.push_str(" renamed");
+        self.notebook_fixture(|d| {
+            d.passages[0].label.push_str(" renamed");
             Ok(())
         });
         checks["rename_keeps_exact_target_failure"] =
-            json!(self.notebook.passage_mode_probe(&reference.id).2);
+            json!(self.notebook.passage_mode_probe(&saved.id).2);
         self.notebook_undo(false);
         checks["rename_undo_keeps_exact_target_failure"] =
-            json!(self.notebook.passage_mode_probe(&reference.id).2);
-        self.delete_saved_passage(&reference.id);
+            json!(self.notebook.passage_mode_probe(&saved.id).2);
+        self.delete_saved_passage(&saved.id);
         settle(150).await;
         if let Some(dialog) = self
             .window
@@ -987,23 +950,22 @@ impl Shell {
         }
         self.notebook_undo(false);
         checks["undo_deleted_failed_target_restores_its_status_and_connections"] = json!(
-            self.notebook.passage_mode_probe(&reference.id).2
-                && self.notebook.draft.borrow().as_ref().unwrap().sections[0].passages
-                    == [reference.id.clone()]
+            self.notebook.passage_mode_probe(&saved.id).2
+                && self.notebook.draft().as_deref().unwrap().sections[0].passages
+                    == [saved.id.clone()]
         );
         // Simulate the source activation boundary used by same-document reload:
         // preserve the notebook/history, discard old-source classifications.
-        let before_reload = self.notebook.draft.borrow().clone().unwrap();
+        let before_reload = self.notebook.draft().as_deref().cloned().unwrap();
         self.activate_notebook(self.current.borrow().clone());
         checks["same_source_activation_clears_old_failure_without_losing_notebook"] = json!(
-            !self.notebook.passage_mode_probe(&reference.id).2
-                && self.notebook.draft.borrow().as_ref().unwrap().references
-                    == before_reload.references
+            !self.notebook.passage_mode_probe(&saved.id).2
+                && self.notebook.draft().as_deref().unwrap().passages == before_reload.passages
         );
         // Restore the original successful relink after the rename branch replaced
         // its redo transaction, preserving the existing later fixture expectations.
-        self.notebook_metadata(|d| {
-            d.references[0] = reference.clone();
+        self.notebook_fixture(|d| {
+            d.passages[0] = saved.clone();
             Ok(())
         });
         self.window.set_default_size(760, 480);
@@ -1012,25 +974,21 @@ impl Shell {
             json!(self.content().height() >= 180 && self.notebook.editor.height() >= 60);
         self.snapshot(&directory.join("connected-short.png")).await;
         self.window.set_default_size(1080, 820);
-        self.notebook_metadata(|d| {
-            d.disconnect(&section.id, &reference.id);
+        self.notebook_fixture(|d| {
+            d.disconnect(&section.id, &saved.id);
             Ok(())
         });
         checks["disconnect_preserves_text_and_passage"] = json!(
             self.notebook
-                .draft
-                .borrow()
-                .as_ref()
-                .is_some_and(|d| d.text == NOTES
-                    && d.sections.is_empty()
-                    && d.references.len() == 1)
+                .draft()
+                .as_deref()
+                .is_some_and(|d| d.text == NOTES && d.sections.is_empty() && d.passages.len() == 1)
         );
         self.notebook_undo(false);
         checks["undo_restores_connection"] = json!(
             self.notebook
-                .draft
-                .borrow()
-                .as_ref()
+                .draft()
+                .as_deref()
                 .is_some_and(|d| d.sections == [section])
         );
         if matches!(self.surface.borrow().as_ref(), Some(Surface::Pdf(_))) {
@@ -1046,8 +1004,8 @@ impl Shell {
                 let captured = match self.surface.borrow().as_ref() {
                     Some(Surface::Pdf(pdf)) => {
                         pdf.capture_selection("rotation check").is_ok_and(|c| {
-                            c.passage.quote == expected
-                                && pdf.resolve_passage(&c.passage, "rotation check").is_ok()
+                            c.quotation.quote == expected
+                                && pdf.resolve_passage(&c.quotation, "rotation check").is_ok()
                         })
                     }
                     _ => false,
@@ -1058,7 +1016,7 @@ impl Shell {
                     } else {
                         !captured && has_label(&self.notebook.panel, "Rotate upright to select")
                     });
-                self.follow_saved_passage(&reference.id);
+                self.follow_saved_passage(&saved.id);
                 settle(450).await;
                 checks[format!("pdf_highlight_at_{rotation}_degrees")] = json!(
                     self.passage_is_highlighted().await && self.window.visible_dialog().is_none()
@@ -1079,10 +1037,12 @@ impl Shell {
         let original = self.current.borrow().clone().unwrap();
         let fresh =
             readero::reading_state::ReadingState::start(directory.join("state/reading.sqlite3"));
-        checks["passage_and_section_durable"] =
-            json!(fresh.notebook(original).await.is_ok_and(|d| d.text == NOTES
-                && d.references == [reference]
-                && d.sections.len() == 1));
+        checks["passage_and_section_durable"] = json!(
+            fresh
+                .notebook(original)
+                .await
+                .is_ok_and(|d| d.text == NOTES && d.passages == [saved] && d.sections.len() == 1)
+        );
         checks.as_object_mut().unwrap().extend(
             self.check_recovered_passage(directory)
                 .await

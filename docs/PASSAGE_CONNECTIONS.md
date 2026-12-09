@@ -123,6 +123,13 @@ Live ranges follow edits; saved raw offsets alone are insufficient.
   paragraph does not accidentally acquire the connection.
 - Partial deletion shrinks the section. A replacement of the entire section
   with nonempty text in one user action keeps its connections on the replacement.
+  A key typed or a character composed over the selection is such a
+  replacement, although GTK performs it as a deletion and an insertion; Cut,
+  Delete, Backspace, a drag or a cancelled composition followed by typing is a
+  deletion followed by new text. When the replacement is typed, the
+  keys that follow at the end of the typed text extend the section. A new line,
+  moving the caret, or any other action ends the replacement; later text at the
+  edge stays outside.
 - Deleting the whole section without replacement removes its connections and
   section marker, but keeps every saved passage. Undo restores the text and
   connections together; redo removes them together.
@@ -240,7 +247,7 @@ undo ownership inside this editor instead of layering a competing metadata
 stack. Route keyboard, menu, and accessible Undo/Redo through the same history.
 GTK user-action boundaries group paste, replacement, and composition; normal
 typing can coalesce only while adjacent and uninterrupted by selection movement,
-connection actions, or a pause. Do not snapshot the whole notebook per keystroke.
+focus changes, or connection actions; there is no timer. Do not snapshot the whole notebook per keystroke.
 
 This history integration is the first implementation gate: prove typing, input
 method composition, cut/paste, full-range replacement, Undo/Redo, and native menu

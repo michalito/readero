@@ -1,19 +1,31 @@
-//! A document's plain text, explicit passage references, and editing context.
+//! A document's notebook: its plain text, saved passages, the sections of text
+//! connected to them, and editing context. Names follow CONTEXT.md; the stored
+//! payload keeps its original keys.
 use crate::document::{Error, Locator, Result};
 use serde::{Deserialize, Serialize};
 
+mod editor;
 mod history;
-pub use history::{Edit, History};
+pub use editor::{Editor, Replay};
+pub use history::Edit;
 
+/// GTK text offsets count Unicode characters, not UTF-8 bytes or UTF-16 units.
+fn chars(text: &str) -> i32 {
+    text.chars().count() as i32
+}
+
+/// A source destination the reader kept, under an editable name. With a
+/// quotation it identifies the selected words; without one, a location only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Reference {
+pub struct SavedPassage {
     pub id: String,
     pub label: String,
     pub locator: Locator,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passage: Option<crate::passage::Passage>,
+    #[serde(rename = "passage", default, skip_serializing_if = "Option::is_none")]
+    pub quotation: Option<crate::passage::Quotation>,
 }
 
+/// A span of notebook text connected to saved passages, by ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
     pub id: String,
@@ -26,7 +38,8 @@ pub struct Section {
 pub struct Notebook {
     pub version: u32,
     pub text: String,
-    pub references: Vec<Reference>,
+    #[serde(rename = "references")]
+    pub passages: Vec<SavedPassage>,
     #[serde(default)]
     pub sections: Vec<Section>,
     /// GTK character offsets, not UTF-8 bytes or DOM UTF-16 offsets.
@@ -44,7 +57,7 @@ impl Default for Notebook {
         Self {
             version: 2,
             text: String::new(),
-            references: Vec::new(),
+            passages: Vec::new(),
             sections: Vec::new(),
             cursor: 0,
             selection: 0,
@@ -68,7 +81,7 @@ impl Notebook {
         if !(1..=2).contains(&self.version)
             || (self.version == 1
                 && (!self.sections.is_empty()
-                    || self.references.iter().any(|r| r.passage.is_some())))
+                    || self.passages.iter().any(|r| r.quotation.is_some())))
             || self.text.contains('\0')
             || self.cursor < 0
             || self.selection < 0
@@ -85,18 +98,15 @@ impl Notebook {
             ));
         }
         let mut ids = std::collections::HashSet::new();
-        for reference in &self.references {
-            if reference.id.is_empty()
-                || !ids.insert(&reference.id)
-                || reference.label.contains('\0')
-            {
+        for saved in &self.passages {
+            if saved.id.is_empty() || !ids.insert(&saved.id) || saved.label.contains('\0') {
                 return Err(Error::Invalid(
                     "The notebook contains an invalid passage reference.".into(),
                 ));
             }
-            reference.locator.validate()?;
-            if let Some(passage) = &reference.passage {
-                passage.validate(&reference.locator)?;
+            saved.locator.validate()?;
+            if let Some(passage) = &saved.quotation {
+                passage.validate(&saved.locator)?;
             }
         }
         let mut section_ids = std::collections::HashSet::new();
@@ -124,7 +134,7 @@ impl Notebook {
     /// Whether the reader has written text or saved passages. Panel layout and
     /// editing context alone are not content.
     pub fn has_content(&self) -> bool {
-        !self.text.is_empty() || !self.references.is_empty()
+        !self.text.is_empty() || !self.passages.is_empty()
     }
 
     pub fn upgrade(mut self) -> Result<Self> {
@@ -137,7 +147,7 @@ impl Notebook {
         if start < 0
             || end <= start
             || end as usize > self.text.chars().count()
-            || !self.references.iter().any(|r| r.id == passage)
+            || !self.passages.iter().any(|r| r.id == passage)
         {
             return Err(Error::Invalid(
                 "Select notebook text and a saved passage first.".into(),
@@ -176,7 +186,7 @@ impl Notebook {
     }
 
     pub fn remove_passage(&mut self, id: &str) {
-        self.references.retain(|r| r.id != id);
+        self.passages.retain(|r| r.id != id);
         for section in &mut self.sections {
             section.passages.retain(|p| p != id);
         }

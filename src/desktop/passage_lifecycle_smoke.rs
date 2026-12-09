@@ -4,9 +4,9 @@ use super::*;
 impl Shell {
     pub(super) async fn target_verifies_directly(
         &self,
-        reference: &readero::notebook::Reference,
+        saved: &readero::notebook::SavedPassage,
     ) -> bool {
-        let passage = reference.passage.as_ref().unwrap();
+        let passage = saved.quotation.as_ref().unwrap();
         let pdf = match self.surface.borrow().as_ref() {
             Some(Surface::Pdf(pdf)) => Some(
                 pdf.resolve_passage(passage, "verification probe")
@@ -35,8 +35,8 @@ impl Shell {
         directory: &std::path::Path,
     ) -> Value {
         let mut checks = json!({});
-        let baseline = self.notebook.draft.borrow().clone().unwrap();
-        let original = baseline.references[0].clone();
+        let baseline = self.notebook.draft().as_deref().cloned().unwrap();
+        let original = baseline.passages[0].clone();
         let mut stale = original.clone();
         match &mut stale.locator.anchor {
             Anchor::Pdf { x, y, .. } => {
@@ -48,7 +48,7 @@ impl Shell {
                 *fraction = 0.999;
             }
         }
-        let passage = stale.passage.as_mut().unwrap();
+        let passage = stale.quotation.as_mut().unwrap();
         passage.revision = "obsolete recovery fixture".into();
         match &mut passage.target {
             readero::passage::Target::Pdf { fragments } => {
@@ -64,8 +64,8 @@ impl Shell {
                 *end += 1;
             }
         }
-        self.notebook_metadata(|d| {
-            d.references[0] = stale.clone();
+        self.notebook_fixture(|d| {
+            d.passages[0] = stale.clone();
             Ok(())
         });
         checks["recovery_fixture_is_not_structurally_verified"] =
@@ -77,26 +77,26 @@ impl Shell {
         }
         self.follow_saved_passage(&stale.id);
         settle(750).await;
-        let recovered = self.notebook.draft.borrow().as_ref().unwrap().references[0].clone();
+        let recovered = self.notebook.draft().as_deref().unwrap().passages[0].clone();
         checks["recovered_target_updates_metadata_and_revision"] = json!(
             recovered.locator != stale.locator
-                && recovered.passage != stale.passage
-                && recovered.passage.as_ref().unwrap().revision
+                && recovered.quotation != stale.quotation
+                && recovered.quotation.as_ref().unwrap().revision
                     == self.current.borrow().as_ref().unwrap().revision
         );
         checks["recovery_preserves_exact_quote_identity_label_and_connections"] = json!(
             recovered.id == original.id
                 && recovered.label == original.label
-                && recovered.passage.as_ref().unwrap().quote
-                    == original.passage.as_ref().unwrap().quote
-                && self.notebook.draft.borrow().as_ref().unwrap().sections == baseline.sections
+                && recovered.quotation.as_ref().unwrap().quote
+                    == original.quotation.as_ref().unwrap().quote
+                && self.notebook.draft().as_deref().unwrap().sections == baseline.sections
         );
         checks["recovered_target_reopens_without_contextual_scan"] =
             json!(self.target_verifies_directly(&recovered).await);
         if let readero::passage::Target::Pdf { fragments } =
-            &recovered.passage.as_ref().unwrap().target
+            &recovered.quotation.as_ref().unwrap().target
         {
-            let old_fragments = match &original.passage.as_ref().unwrap().target {
+            let old_fragments = match &original.quotation.as_ref().unwrap().target {
                 readero::passage::Target::Pdf { fragments } => fragments,
                 _ => unreachable!(),
             };
@@ -117,10 +117,10 @@ impl Shell {
         }
         self.notebook_undo(false);
         checks["recovery_is_one_shared_history_action"] =
-            json!(self.notebook.draft.borrow().as_ref().unwrap().references[0] == stale);
+            json!(self.notebook.draft().as_deref().unwrap().passages[0] == stale);
         self.notebook_undo(true);
         checks["recovery_redo_restores_updated_target"] =
-            json!(self.notebook.draft.borrow().as_ref().unwrap().references[0] == recovered);
+            json!(self.notebook.draft().as_deref().unwrap().passages[0] == recovered);
         self.queue_notebook();
         self.reading_state.barrier(Duration::ZERO).await.unwrap();
         let fresh =
@@ -130,7 +130,7 @@ impl Shell {
             fresh
                 .notebook(current)
                 .await
-                .is_ok_and(|d| d.references[0] == recovered && d.sections == baseline.sections)
+                .is_ok_and(|d| d.passages[0] == recovered && d.sections == baseline.sections)
         );
         std::fs::write(
             directory.join("recovered-reference.json"),
@@ -142,32 +142,32 @@ impl Shell {
 
     pub(super) async fn check_passage_lifecycle(
         self: &Rc<Self>,
-        original: &readero::notebook::Reference,
+        original: &readero::notebook::SavedPassage,
     ) -> Value {
         let mut checks = json!({});
-        let baseline = self.notebook.draft.borrow().clone().unwrap();
+        let baseline = self.notebook.draft().as_deref().cloned().unwrap();
         for mode in ["connect", "relink"] {
             for removal in ["unconnected_delete", "connected_delete", "undo"] {
                 let mut target = original.clone();
                 target.id = format!("pending-{mode}-{removal}");
                 if mode == "relink" {
-                    let passage = target.passage.as_mut().unwrap();
-                    passage
+                    let quotation = target.quotation.as_mut().unwrap();
+                    quotation
                         .quote
-                        .replace_range(..passage.quote.chars().next().unwrap().len_utf8(), "§");
-                    if let readero::passage::Target::Pdf { fragments } = &mut passage.target {
+                        .replace_range(..quotation.quote.chars().next().unwrap().len_utf8(), "§");
+                    if let readero::passage::Target::Pdf { fragments } = &mut quotation.target {
                         let quote = &mut fragments[0].quote;
                         quote.replace_range(..quote.chars().next().unwrap().len_utf8(), "§");
                     }
                 }
-                self.notebook_metadata(|draft| {
-                    draft.references.push(target.clone());
+                self.notebook_fixture(|draft| {
+                    draft.passages.push(target.clone());
                     if removal == "connected_delete" {
                         draft.connect(0, 5, &target.id)?;
                     }
                     Ok(())
                 });
-                self.render_references();
+                self.render_passages();
                 if mode == "connect" {
                     self.begin_passage_connection(&target.id);
                 } else {
@@ -229,21 +229,19 @@ impl Shell {
                     !connect
                         && !relink
                         && !self.notebook.capture_probe().3
-                        && self.notebook.draft.borrow().as_ref().unwrap().references
-                            == baseline.references
-                        && self.notebook.draft.borrow().as_ref().unwrap().sections
-                            == baseline.sections
+                        && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
+                        && self.notebook.draft().as_deref().unwrap().sections == baseline.sections
                 );
                 if delayed {
                     self.release_capture().await;
                     settle(200).await;
                     checks["deleted_relink_late_reply_cannot_restore_mode_or_reference"] = json!(
                         self.window.visible_dialog().is_none()
-                            && self.notebook.draft.borrow().as_ref().unwrap().references
-                                == baseline.references
+                            && self.notebook.draft().as_deref().unwrap().passages
+                                == baseline.passages
                     );
                 }
-                // Restore the reference and remove it again via the opposite
+                // Restore the saved passage and remove it again via the opposite
                 // history direction; ephemeral modes must never be resurrected.
                 self.notebook_undo(removal == "undo");
                 let (connect, relink, _) = self.notebook.passage_mode_probe(&target.id);
@@ -252,11 +250,10 @@ impl Shell {
                         && !relink
                         && self
                             .notebook
-                            .draft
-                            .borrow()
-                            .as_ref()
+                            .draft()
+                            .as_deref()
                             .unwrap()
-                            .references
+                            .passages
                             .iter()
                             .any(|r| r.id == target.id)
                 );
@@ -274,7 +271,7 @@ impl Shell {
                     }
                     settle(150).await;
                 }
-                self.notebook_metadata(|_| Ok(()));
+                self.notebook_fixture(|_| Ok(()));
                 let (connect, relink, _) = self.notebook.passage_mode_probe(&target.id);
                 checks[format!("{mode}_{removal}_reconcile_preserves_existing_target")] =
                     json!(if mode == "connect" { connect } else { relink });
@@ -283,8 +280,7 @@ impl Shell {
                 checks[format!("{mode}_{removal}_history_removal_clears_reactivated_target")] = json!(
                     !connect
                         && !relink
-                        && self.notebook.draft.borrow().as_ref().unwrap().references
-                            == baseline.references
+                        && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
                 );
             }
         }
@@ -298,7 +294,7 @@ impl Shell {
         checks["capture_after_target_removal_is_normal"] = json!(
             self.window.visible_dialog().is_none()
                 && !self.notebook.relink_pending()
-                && self.notebook.draft.borrow().as_ref().unwrap().references == baseline.references
+                && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
         );
         if matches!(self.surface.borrow().as_ref(), Some(Surface::Reflow(_))) {
             self.passage_script("JSON.stringify((globalThis.smokeOriginalResolve=globalThis.readeroResolvePassage,true))").await;
@@ -336,10 +332,8 @@ impl Shell {
                     retried
                         && self.window.visible_dialog().is_none()
                         && !self.notebook.passage_mode_probe(&original.id).2
-                        && self.notebook.draft.borrow().as_ref().unwrap().references
-                            == baseline.references
-                        && self.notebook.draft.borrow().as_ref().unwrap().sections
-                            == baseline.sections
+                        && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
+                        && self.notebook.draft().as_deref().unwrap().sections == baseline.sections
                 );
             }
             self.passage_script("JSON.stringify((globalThis.readeroResolvePassage=globalThis.smokeOriginalResolve,true))").await;
@@ -347,8 +341,7 @@ impl Shell {
             settle(700).await;
             checks["resolver_retry_succeeds_without_replacing_passage"] = json!(
                 self.passage_is_highlighted().await
-                    && self.notebook.draft.borrow().as_ref().unwrap().references
-                        == baseline.references
+                    && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
             );
             self.passage_script("JSON.stringify((globalThis.readeroResolvePassage=()=>({status:'unresolved'}),true))").await;
             self.follow_saved_passage(&original.id);
@@ -363,8 +356,8 @@ impl Shell {
             settle(150).await;
             checks["verification_fixture_remembers_failed_exact_target"] =
                 json!(self.notebook.passage_mode_probe(&original.id).2);
-            self.notebook_metadata(|d| {
-                d.references[0].label.push_str(" verified after rename");
+            self.notebook_fixture(|d| {
+                d.passages[0].label.push_str(" verified after rename");
                 Ok(())
             });
             self.passage_script("JSON.stringify((globalThis.readeroResolvePassage=globalThis.smokeOriginalResolve,true))").await;
@@ -381,8 +374,7 @@ impl Shell {
             self.notebook_undo(false);
             checks["redo_then_undo_cannot_resurrect_superseded_failure"] = json!(
                 !self.notebook.passage_mode_probe(&original.id).2
-                    && self.notebook.draft.borrow().as_ref().unwrap().references
-                        == baseline.references
+                    && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
             );
         }
         checks

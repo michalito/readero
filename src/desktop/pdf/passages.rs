@@ -2,7 +2,7 @@ use super::*;
 use readero::{
     document::{Error, Result},
     passage::{
-        Capture, MAX_PDF_PAGES, MAX_QUOTE_BYTES, Passage, PdfFragment, Target, unique_match,
+        Capture, MAX_PDF_PAGES, MAX_QUOTE_BYTES, PdfFragment, Quotation, Target, unique_match,
     },
 };
 
@@ -167,17 +167,17 @@ impl Pdf {
                 viewport_y: 24.0,
             },
         };
-        let passage = Passage {
+        let quotation = Quotation {
             quote: self.view.selected_text().ok_or_else(failure)?.to_string(),
             revision: revision.into(),
             target: Target::Pdf { fragments },
         };
-        passage.validate(&locator)?;
-        Ok(Capture { locator, passage })
+        quotation.validate(&locator)?;
+        Ok(Capture { locator, quotation })
     }
 
     /// Resolve only saved pages. Every candidate is re-extracted before display.
-    pub fn resolve_passage(&self, passage: &Passage, revision: &str) -> Result<ResolvedPassage> {
+    pub fn resolve_passage(&self, passage: &Quotation, revision: &str) -> Result<ResolvedPassage> {
         let Target::Pdf { fragments } = &passage.target else {
             return Err(failure());
         };
@@ -327,7 +327,7 @@ impl Pdf {
                     viewport_y: 24.0,
                 },
             },
-            passage: Passage {
+            quotation: Quotation {
                 quote: passage.quote.clone(),
                 revision: revision.into(),
                 target: Target::Pdf {
@@ -335,7 +335,7 @@ impl Pdf {
                 },
             },
         };
-        capture.passage.validate(&capture.locator)?;
+        capture.quotation.validate(&capture.locator)?;
         Ok(ResolvedPassage {
             capture,
             locator: first.ok_or_else(failure)?,

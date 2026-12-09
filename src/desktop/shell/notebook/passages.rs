@@ -9,25 +9,25 @@ use webkit6::prelude::*;
 pub(super) struct Failures(std::collections::VecDeque<(String, Capture)>);
 
 impl Failures {
-    fn matches(id: &str, capture: &Capture, reference: &Reference) -> bool {
-        id == reference.id
-            && capture.locator == reference.locator
-            && Some(&capture.passage) == reference.passage.as_ref()
+    fn matches(id: &str, capture: &Capture, saved: &SavedPassage) -> bool {
+        id == saved.id
+            && capture.locator == saved.locator
+            && Some(&capture.quotation) == saved.quotation.as_ref()
     }
-    pub(super) fn contains(&self, reference: &Reference) -> bool {
-        self.0.iter().any(|(id, c)| Self::matches(id, c, reference))
+    pub(super) fn contains(&self, saved: &SavedPassage) -> bool {
+        self.0.iter().any(|(id, c)| Self::matches(id, c, saved))
     }
-    fn remove(&mut self, reference: &Reference) {
-        self.0.retain(|(id, c)| !Self::matches(id, c, reference));
+    fn remove(&mut self, saved: &SavedPassage) {
+        self.0.retain(|(id, c)| !Self::matches(id, c, saved));
     }
-    fn insert(&mut self, reference: &Reference) {
-        self.remove(reference);
-        if let Some(passage) = reference.passage.clone() {
+    fn insert(&mut self, saved: &SavedPassage) {
+        self.remove(saved);
+        if let Some(quotation) = saved.quotation.clone() {
             self.0.push_back((
-                reference.id.clone(),
+                saved.id.clone(),
                 Capture {
-                    locator: reference.locator.clone(),
-                    passage,
+                    locator: saved.locator.clone(),
+                    quotation,
                 },
             ));
             while self.0.len() > 100 {
@@ -93,19 +93,12 @@ impl Shell {
         self.notebook_location();
     }
 
-    fn passage_request_current(
-        &self,
-        generation: u64,
-        request: u64,
-        reference: &Reference,
-    ) -> bool {
+    fn passage_request_current(&self, generation: u64, request: u64, saved: &SavedPassage) -> bool {
         self.is_current(generation)
             && self.notebook.passage_request.get() == request
-            && self.notebook.draft.borrow().as_ref().is_some_and(|d| {
-                d.references.iter().any(|r| {
-                    r.id == reference.id
-                        && r.passage == reference.passage
-                        && r.locator == reference.locator
+            && self.notebook.draft().as_deref().is_some_and(|d| {
+                d.passages.iter().any(|r| {
+                    r.id == saved.id && r.quotation == saved.quotation && r.locator == saved.locator
                 })
             })
     }
@@ -268,7 +261,7 @@ impl Shell {
             self.toast("Select text in the document first.");
             return;
         }
-        if self.notebook.draft.borrow().is_none() {
+        if self.notebook.draft().is_none() {
             self.toast("Wait for the notebook to finish loading.");
             return;
         }
@@ -342,7 +335,7 @@ impl Shell {
             self.toast("The selection changed. Select the passage again.");
             return;
         }
-        let capture = match result.and_then(|c| c.passage.validate(&c.locator).map(|()| c)) {
+        let capture = match result.and_then(|c| c.quotation.validate(&c.locator).map(|()| c)) {
             Ok(c) => c,
             Err(error) => {
                 self.toast(&error.to_string());
@@ -353,79 +346,65 @@ impl Shell {
             self.confirm_relink(id, capture);
             return;
         }
-        let mut saved_id = String::new();
-        if !self.notebook_metadata(|d| {
-            if let Some(existing) = d
-                .references
-                .iter()
-                .find(|r| r.passage.as_ref() == Some(&capture.passage))
-            {
-                saved_id.clone_from(&existing.id);
-            } else {
-                saved_id = uuid::Uuid::new_v4().to_string();
-                d.references.push(Reference {
-                    id: saved_id.clone(),
-                    label: capture.passage.label(),
-                    locator: capture.locator,
-                    passage: Some(capture.passage),
-                });
-            }
-            d.visible = true;
-            Ok(())
-        }) {
+        let Some((saved_id, _)) = self.notebook_edit(|e| {
+            let saved = e.save_quotation(capture)?;
+            e.set_visible(true);
+            Ok(saved)
+        }) else {
             return;
-        }
+        };
         if self.focus.get() {
             self.toggle_focus();
         }
         self.show_notebook();
-        self.render_references();
+        self.render_passages();
         self.reveal_saved_passage(&saved_id);
         self.toast("Selected passage captured");
     }
 
     fn reveal_saved_passage(self: &Rc<Self>, id: &str) {
-        let index = self.notebook.draft.borrow().as_ref().and_then(|draft| {
-            draft
-                .references
-                .iter()
-                .position(|reference| reference.id == id)
-        });
-        let Some(row) = index.and_then(|index| self.notebook.references.row_at_index(index as i32))
+        let index = self
+            .notebook
+            .draft()
+            .as_deref()
+            .and_then(|draft| draft.passages.iter().position(|saved| saved.id == id));
+        let Some(row) =
+            index.and_then(|index| self.notebook.passage_list.row_at_index(index as i32))
         else {
             return;
         };
-        self.notebook.references.select_row(Some(&row));
+        self.notebook.passage_list.select_row(Some(&row));
         // Wait for the newly built rows to be allocated, then reveal the saved
         // item without moving focus or the notebook's text selection.
         let weak = Rc::downgrade(self);
         let serial = self.notebook.serial.get();
         let after_layout = Cell::new(false);
-        self.notebook.references.add_tick_callback(move |list, _| {
-            if !after_layout.replace(true) {
-                return glib::ControlFlow::Continue;
-            }
-            if let Some(s) = weak.upgrade()
-                && s.notebook.serial.get() == serial
-                && list.selected_row().as_ref() == Some(&row)
-                && let Some(bounds) = row.compute_bounds(list)
-            {
-                s.notebook.reference_scroll.vadjustment().clamp_page(
-                    f64::from(bounds.y()),
-                    f64::from(bounds.y() + bounds.height()),
-                );
-            }
-            glib::ControlFlow::Break
-        });
+        self.notebook
+            .passage_list
+            .add_tick_callback(move |list, _| {
+                if !after_layout.replace(true) {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(s) = weak.upgrade()
+                    && s.notebook.serial.get() == serial
+                    && list.selected_row().as_ref() == Some(&row)
+                    && let Some(bounds) = row.compute_bounds(list)
+                {
+                    s.notebook.passage_scroll.vadjustment().clamp_page(
+                        f64::from(bounds.y()),
+                        f64::from(bounds.y() + bounds.height()),
+                    );
+                }
+                glib::ControlFlow::Break
+            });
     }
 
     pub(in crate::desktop::shell) fn reconcile_pending_passages(self: &Rc<Self>) {
         let n = &self.notebook;
         let exists = |id: &String| {
-            n.draft
-                .borrow()
-                .as_ref()
-                .is_some_and(|d| d.references.iter().any(|r| &r.id == id))
+            n.draft()
+                .as_deref()
+                .is_some_and(|d| d.passages.iter().any(|r| &r.id == id))
         };
         let stale_connection = n
             .pending_passage
@@ -471,10 +450,9 @@ impl Shell {
     pub(in crate::desktop::shell) fn begin_passage_connection(self: &Rc<Self>, id: &str) {
         if !self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
-            .is_some_and(|d| d.references.iter().any(|r| r.id == id))
+            .draft()
+            .as_deref()
+            .is_some_and(|d| d.passages.iter().any(|r| r.id == id))
         {
             return;
         }
@@ -493,9 +471,8 @@ impl Shell {
         let caret = buffer.cursor_position();
         if let Some(section) = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
+            .draft()
+            .as_deref()
             .and_then(|d| d.section_at(caret))
             .cloned()
         {
@@ -544,7 +521,7 @@ impl Shell {
         };
         let pending = self.notebook.pending_passage.borrow().clone();
         if let Some(id) = pending {
-            if self.notebook_metadata(|d| d.connect(start, end, &id)) {
+            if self.notebook_edit(|e| e.connect(start, end, &id)).is_some() {
                 self.notebook.pending_passage.take();
                 self.queue_connections();
             }
@@ -552,10 +529,9 @@ impl Shell {
         }
         let ids = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
-            .map(|d| d.references.iter().map(|r| r.id.clone()).collect())
+            .draft()
+            .as_deref()
+            .map(|d| d.passages.iter().map(|r| r.id.clone()).collect())
             .unwrap_or_default();
         self.choose_passage(ids, Some((start, end)));
     }
@@ -563,9 +539,8 @@ impl Shell {
     pub(in crate::desktop::shell) fn follow_notebook_section(self: &Rc<Self>, offset: i32) {
         let ids = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
+            .draft()
+            .as_deref()
             .and_then(|d| d.section_at(offset))
             .map(|s| s.passages.clone())
             .unwrap_or_default();
@@ -597,23 +572,22 @@ impl Shell {
         let generation = self.generation();
         let serial = self.notebook.serial.get();
         for id in ids {
-            let reference = self
+            let saved = self
                 .notebook
-                .draft
-                .borrow()
-                .as_ref()
-                .and_then(|d| d.references.iter().find(|r| r.id == id))
+                .draft()
+                .as_deref()
+                .and_then(|d| d.passages.iter().find(|r| r.id == id))
                 .cloned();
-            let Some(reference) = reference else {
+            let Some(saved) = saved else {
                 continue;
             };
-            let preview = reference
-                .passage
+            let preview = saved
+                .quotation
                 .as_ref()
                 .map(|p| p.quote.chars().take(150).collect::<String>())
-                .unwrap_or_else(|| reference.locator.label());
+                .unwrap_or_else(|| saved.locator.label());
             let label = gtk::Label::builder()
-                .label(format!("{}\n{}", reference.label, preview))
+                .label(format!("{}\n{}", saved.label, preview))
                 .wrap(true)
                 .xalign(0.0)
                 .max_width_chars(40)
@@ -627,7 +601,7 @@ impl Shell {
                     && s.notebook.serial.get() == serial
                 {
                     if let Some((start, end)) = range {
-                        s.notebook_metadata(|d| d.connect(start, end, &id));
+                        s.notebook_edit(|e| e.connect(start, end, &id));
                     } else {
                         s.follow_saved_passage(&id);
                     }
@@ -651,18 +625,17 @@ impl Shell {
         if !self.can_interact() {
             return;
         }
-        let reference = self
+        let saved = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
-            .and_then(|d| d.references.iter().find(|r| r.id == id))
+            .draft()
+            .as_deref()
+            .and_then(|d| d.passages.iter().find(|r| r.id == id))
             .cloned();
-        let Some(reference) = reference else {
+        let Some(saved) = saved else {
             return;
         };
-        let Some(passage) = reference.passage.clone() else {
-            self.goto(Destination::Locator(reference.locator), true);
+        let Some(passage) = saved.quotation.clone() else {
+            self.goto(Destination::Locator(saved.locator), true);
             return;
         };
         self.cancel_passage_navigation();
@@ -684,14 +657,13 @@ impl Shell {
                     let Some(s) = weak.upgrade() else {
                         return;
                     };
-                    if !s.passage_request_current(generation, request, &reference) {
+                    if !s.passage_request_current(generation, request, &saved) {
                         return;
                     }
                     match result {
                         Ok(resolved) => {
                             let recovered = resolved.recovered;
-                            if !s.accept_resolved_passage(&reference, &resolved.capture, recovered)
-                            {
+                            if !s.accept_resolved_passage(&saved, &resolved.capture, recovered) {
                                 return;
                             }
                             if let Some(current) = s.record_for_save().and_then(|r| r.locator) {
@@ -703,7 +675,7 @@ impl Shell {
                                 s.toast("Passage recovered from its quotation");
                             }
                         }
-                        Err(_) => s.passage_needs_relink(reference),
+                        Err(_) => s.passage_needs_relink(saved),
                     }
                 });
                 return;
@@ -718,18 +690,18 @@ impl Shell {
         glib::MainContext::default().spawn_local(async move {
             let result = pending.await;
             let Some(s) = weak.upgrade() else { return; };
-            if !s.passage_request_current(generation, request, &reference) { return; }
+            if !s.passage_request_current(generation, request, &saved) { return; }
             match result {
-                Ok(ResolveReply::Resolved(resolved)) if resolved.capture.passage.validate(&resolved.capture.locator).is_ok() => {
-                    if !s.accept_resolved_passage(&reference, &resolved.capture, resolved.recovered) { return; }
+                Ok(ResolveReply::Resolved(resolved)) if resolved.capture.quotation.validate(&resolved.capture.locator).is_ok() => {
+                    if !s.accept_resolved_passage(&saved, &resolved.capture, resolved.recovered) { return; }
                     if let Some(current) = s.record_for_save().and_then(|r| r.locator) { s.push_history(current); }
                     if let Some(Surface::Reflow(reader)) = s.surface.borrow().as_ref() {
-                        reader.command(serde_json::json!({"type":"passage", "locator":resolved.capture.locator, "passage":resolved.capture.passage}));
+                        reader.command(serde_json::json!({"type":"passage", "locator":resolved.capture.locator, "passage":resolved.capture.quotation}));
                     }
                     s.sync_controls();
                     if resolved.recovered { s.toast("Passage recovered from its quotation and context"); }
                 }
-                Ok(ResolveReply::Unresolved) => s.passage_needs_relink(reference),
+                Ok(ResolveReply::Unresolved) => s.passage_needs_relink(saved),
                 Ok(ResolveReply::Resolved(_)) => s.action_error("Could not open this passage. Please try again.", &Error::Invalid("The reader returned an invalid passage result.".into())),
                 Err(error) => s.action_error("Could not open this passage. Please try again.", &error),
             }
@@ -738,17 +710,17 @@ impl Shell {
 
     fn accept_resolved_passage(
         self: &Rc<Self>,
-        previous: &Reference,
+        previous: &SavedPassage,
         capture: &Capture,
         recovered: bool,
     ) -> bool {
         // Verification must never rewrite the quotation as a side effect. Relink
         // remains the only explicit operation allowed to replace saved words.
         if previous
-            .passage
+            .quotation
             .as_ref()
-            .is_none_or(|p| p.quote != capture.passage.quote)
-            || capture.passage.validate(&capture.locator).is_err()
+            .is_none_or(|p| p.quote != capture.quotation.quote)
+            || capture.quotation.validate(&capture.locator).is_err()
         {
             self.action_error(
                 "Could not open this passage. Please try again.",
@@ -757,42 +729,29 @@ impl Shell {
             return false;
         }
         if recovered
-            && !self.notebook_metadata(|draft| {
-                let current = draft
-                    .references
-                    .iter_mut()
-                    .find(|r| r.id == previous.id)
-                    .ok_or_else(|| Error::Invalid("This passage was removed.".into()))?;
-                if current.passage != previous.passage || current.locator != previous.locator {
-                    return Err(Error::Invalid(
-                        "This passage changed. Select it again.".into(),
-                    ));
-                }
-                current.locator = capture.locator.clone();
-                current.passage = Some(capture.passage.clone());
-                Ok(())
-            })
+            && self
+                .notebook_edit(|e| e.retarget(&previous.id, previous, capture.clone()))
+                .is_none()
         {
             return false;
         }
         self.notebook.unresolved.borrow_mut().remove(previous);
         if let Some(updated) = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
-            .and_then(|d| d.references.iter().find(|r| r.id == previous.id))
+            .draft()
+            .as_deref()
+            .and_then(|d| d.passages.iter().find(|r| r.id == previous.id))
         {
             self.notebook.unresolved.borrow_mut().remove(updated);
         }
-        self.render_references();
+        self.render_passages();
         true
     }
 
-    fn passage_needs_relink(self: &Rc<Self>, reference: Reference) {
-        self.notebook.unresolved.borrow_mut().insert(&reference);
-        let quote = reference
-            .passage
+    fn passage_needs_relink(self: &Rc<Self>, saved: SavedPassage) {
+        self.notebook.unresolved.borrow_mut().insert(&saved);
+        let quote = saved
+            .quotation
             .as_ref()
             .map(|p| p.quote.chars().take(600).collect::<String>())
             .unwrap_or_default();
@@ -809,50 +768,46 @@ impl Shell {
                 && s.is_current(generation)
             {
                 if response == "location" {
-                    s.goto(Destination::Locator(reference.locator.clone()), true);
+                    s.goto(Destination::Locator(saved.locator.clone()), true);
                     s.toast("Last known location; the saved words are not verified");
                 }
                 if response == "relink"
                     && s.notebook
-                        .draft
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|d| d.references.iter().any(|r| r.id == reference.id))
+                        .draft()
+                        .as_deref()
+                        .is_some_and(|d| d.passages.iter().any(|r| r.id == saved.id))
                 {
                     s.notebook
                         .passage_request
                         .set(s.notebook.passage_request.get() + 1);
-                    s.notebook
-                        .pending_relink
-                        .replace(Some(reference.id.clone()));
+                    s.notebook.pending_relink.replace(Some(saved.id.clone()));
                     s.notebook.capture.set_label("Relink selected passage…");
                     s.toast("Select the source text, then press Relink selected passage.");
                 }
             }
         });
         dialog.present(Some(&self.window));
-        self.render_references();
+        self.render_passages();
     }
 
     fn confirm_relink(self: &Rc<Self>, id: String, capture: Capture) {
         let previous = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
-            .and_then(|d| d.references.iter().find(|r| r.id == id))
+            .draft()
+            .as_deref()
+            .and_then(|d| d.passages.iter().find(|r| r.id == id))
             .cloned();
         let Some(previous) = previous else {
             self.reconcile_pending_passages();
             return;
         };
         let old = previous
-            .passage
+            .quotation
             .as_ref()
             .map(|p| p.quote.as_str())
             .unwrap_or("");
-        let replaced = old != capture.passage.quote;
-        let dialog = adw::AlertDialog::builder().heading(if replaced { "Replace the saved quotation?" } else { "Relink this passage?" }).body(format!("All connections to this passage will use the new selection.\n\nSaved: {}\n\nSelected: {}", old.chars().take(400).collect::<String>(), capture.passage.quote.chars().take(400).collect::<String>())).build();
+        let replaced = old != capture.quotation.quote;
+        let dialog = adw::AlertDialog::builder().heading(if replaced { "Replace the saved quotation?" } else { "Relink this passage?" }).body(format!("All connections to this passage will use the new selection.\n\nSaved: {}\n\nSelected: {}", old.chars().take(400).collect::<String>(), capture.quotation.quote.chars().take(400).collect::<String>())).build();
         dialog.add_responses(&[
             ("cancel", "Cancel"),
             (
@@ -882,51 +837,38 @@ impl Shell {
                 if response != "relink" {
                     return;
                 }
-                if !s.notebook_metadata(|d| {
-                    let current = d
-                        .references
-                        .iter_mut()
-                        .find(|r| r.id == id)
-                        .ok_or_else(|| Error::Invalid("This passage was removed.".into()))?;
-                    if current.passage != previous.passage {
-                        return Err(Error::Invalid(
-                            "This passage changed. Select it again.".into(),
-                        ));
-                    }
-                    current.locator = capture.locator.clone();
-                    current.passage = Some(capture.passage.clone());
-                    Ok(())
-                }) {
+                if s.notebook_edit(|e| e.retarget(&id, &previous, capture.clone()))
+                    .is_none()
+                {
                     return;
                 }
                 if let Some(updated) = s
                     .notebook
-                    .draft
-                    .borrow()
-                    .as_ref()
-                    .and_then(|d| d.references.iter().find(|r| r.id == id))
+                    .draft()
+                    .as_deref()
+                    .and_then(|d| d.passages.iter().find(|r| r.id == id))
                 {
                     s.notebook.unresolved.borrow_mut().remove(updated);
                 }
-                s.render_references();
+                s.render_passages();
             }
         });
         dialog.present(Some(&self.window));
     }
 
     pub(in crate::desktop::shell) fn delete_saved_passage(self: &Rc<Self>, id: &str) {
-        let count = self.notebook.draft.borrow().as_ref().map_or(0, |d| {
+        let count = self.notebook.draft().as_deref().map_or(0, |d| {
             d.sections
                 .iter()
                 .filter(|s| s.passages.iter().any(|p| p == id))
                 .count()
         });
         if count == 0 {
-            self.notebook_metadata(|d| {
-                d.remove_passage(id);
+            self.notebook_edit(|e| {
+                e.remove_passage(id);
                 Ok(())
             });
-            self.render_references();
+            self.render_passages();
             return;
         }
         let dialog = adw::AlertDialog::builder().heading("Delete this saved passage?").body(format!("Disconnect it from {count} notebook section(s). Your notebook text will remain unchanged.")).build();
@@ -939,11 +881,11 @@ impl Shell {
             if let Some(s) = weak.upgrade()
                 && s.is_current(generation)
             {
-                s.notebook_metadata(|d| {
-                    d.remove_passage(&id);
+                s.notebook_edit(|e| {
+                    e.remove_passage(&id);
                     Ok(())
                 });
-                s.render_references();
+                s.render_passages();
             }
         });
         dialog.present(Some(&self.window));
@@ -961,28 +903,28 @@ impl Shell {
         let weak = Rc::downgrade(self);
         button.set_create_popup_func(move |button| {
             if let Some(s) = weak.upgrade() {
-                let draft = s.notebook.draft.borrow();
-                if let Some(reference) = draft
-                    .as_ref()
-                    .and_then(|d| d.references.iter().find(|r| r.id == id))
+                let draft = s.notebook.draft();
+                if let Some(saved) = draft
+                    .as_deref()
+                    .and_then(|d| d.passages.iter().find(|r| r.id == id))
                 {
-                    button.set_popover(Some(&s.passage_popover(reference)));
+                    button.set_popover(Some(&s.passage_popover(saved)));
                 }
             }
         });
         button
     }
 
-    fn passage_popover(&self, reference: &Reference) -> gtk::Popover {
+    fn passage_popover(&self, saved: &SavedPassage) -> gtk::Popover {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let location = text(&reference.locator.label(), "caption");
+        let location = text(&saved.locator.label(), "caption");
         location.set_wrap(true);
         location.set_max_width_chars(36);
         column.append(&location);
-        if self.notebook.unresolved.borrow().contains(reference) {
+        if self.notebook.unresolved.borrow().contains(saved) {
             column.append(&text("Needs relinking", "warning"));
         }
-        if let Some(passage) = &reference.passage {
+        if let Some(passage) = &saved.quotation {
             let quote = gtk::TextView::builder()
                 .editable(false)
                 .cursor_visible(false)
@@ -1008,7 +950,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn reference() -> Reference {
+    fn saved() -> SavedPassage {
         serde_json::from_value(serde_json::json!({
             "id": "passage", "label": "Original name",
             "locator": {"version": 1, "kind": "reflow", "href": "chapter", "cfi": "epubcfi(/2)", "section": 0, "fraction": 0.0},
@@ -1018,13 +960,13 @@ mod tests {
     #[test]
     fn failure_observations_follow_exact_targets_without_overwriting_new_verification() {
         let mut failures = Failures::default();
-        let old = reference();
+        let old = saved();
         failures.insert(&old);
         let mut renamed = old.clone();
         renamed.label = "Renamed".into();
         assert!(failures.contains(&renamed));
         let mut relinked = renamed.clone();
-        relinked.passage.as_mut().unwrap().revision = "v2".into();
+        relinked.quotation.as_mut().unwrap().revision = "v2".into();
         assert!(!failures.contains(&relinked));
         // Relink/Undo/Redo merely change the target being queried.
         assert!(failures.contains(&old));
@@ -1044,16 +986,16 @@ mod tests {
     #[test]
     fn failure_observations_are_bounded_and_refresh_existing_targets() {
         let mut failures = Failures::default();
-        let mut reference = reference();
+        let mut saved = saved();
         for index in 0..110 {
-            reference.id = index.to_string();
-            failures.insert(&reference);
+            saved.id = index.to_string();
+            failures.insert(&saved);
         }
         assert_eq!(failures.0.len(), 100);
-        assert!(failures.contains(&reference));
-        failures.insert(&reference);
+        assert!(failures.contains(&saved));
+        failures.insert(&saved);
         assert_eq!(failures.0.len(), 100);
-        reference.id = "0".into();
-        assert!(!failures.contains(&reference));
+        saved.id = "0".into();
+        assert!(!failures.contains(&saved));
     }
 }

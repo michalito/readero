@@ -1,5 +1,5 @@
 use super::*;
-use readero::notebook::{Notebook, Reference};
+use readero::notebook::{Editor, Notebook, SavedPassage};
 mod editing;
 mod passages;
 
@@ -37,7 +37,6 @@ pub(super) struct Pane {
     passage_request: Cell<u64>,
     gutter: gtk::Fixed,
     actions: gio::SimpleActionGroup,
-    pub(super) history: RefCell<readero::notebook::History>,
     decorations: RefCell<Option<glib::SourceId>>,
     tags_dirty: Cell<bool>,
     tags_present: Cell<bool>,
@@ -54,11 +53,29 @@ pub(super) struct Pane {
     unresolved: RefCell<passages::Failures>,
     pub(super) retry: gtk::Button,
     close: gtk::Button,
-    pub(super) references: gtk::ListBox,
-    reference_names: RefCell<Vec<(String, gtk::Entry)>>,
-    reference_scroll: gtk::ScrolledWindow,
+    pub(super) passage_list: gtk::ListBox,
+    passage_names: RefCell<Vec<(String, gtk::Entry)>>,
+    passage_scroll: gtk::ScrolledWindow,
     record: RefCell<Option<DocumentRecord>>,
-    pub(super) draft: RefCell<Option<Notebook>>,
+    /// The loaded notebook and its undo history. Changes go through
+    /// `Shell::notebook_edit`; editing context through `capture_context`.
+    session: RefCell<Option<Editor>>,
+    /// Depth of GTK user actions on the current buffer.
+    user_action: Cell<u32>,
+    /// Typing was interrupted since the last edit: the caret moved outside an
+    /// action, or focus left. The next edit or operation ends the undo step.
+    interrupted: Cell<bool>,
+    /// The next action is part of the input that ended the previous one: GTK
+    /// types over a selection by deleting it, then inserting the key in the
+    /// same event, or the composed text when an input method commits.
+    continuing: Cell<bool>,
+    /// An input method composition is showing, so `continuing` outlasts events.
+    composing: Cell<bool>,
+    continuation_expiry: Cell<bool>,
+    /// An action ended during the event GTK is handling. GTK reports a paste
+    /// right after its action; `paste-done` consumes this, and the next
+    /// high-priority idle clears it.
+    action_now: Cell<bool>,
     dirty: Cell<bool>,
     saving: Cell<usize>,
     suppress: Cell<bool>,
@@ -71,8 +88,21 @@ pub(super) struct Pane {
 }
 
 impl Pane {
-    pub(super) fn reference_name(&self, id: &str) -> Option<gtk::Entry> {
-        self.reference_names
+    /// The loaded notebook, read-only.
+    pub(super) fn draft(&self) -> Option<std::cell::Ref<'_, Notebook>> {
+        std::cell::Ref::filter_map(self.session.borrow(), |s| s.as_ref().map(Editor::notebook)).ok()
+    }
+
+    pub(super) fn can_undo(&self) -> bool {
+        self.session.borrow().as_ref().is_some_and(Editor::can_undo)
+    }
+
+    pub(super) fn can_redo(&self) -> bool {
+        self.session.borrow().as_ref().is_some_and(Editor::can_redo)
+    }
+
+    pub(super) fn passage_name(&self, id: &str) -> Option<gtk::Entry> {
+        self.passage_names
             .borrow()
             .iter()
             .find(|(key, _)| key == id)
@@ -84,10 +114,9 @@ impl Pane {
         (
             self.pending_passage.borrow().is_some(),
             self.pending_relink.borrow().is_some(),
-            self.draft
-                .borrow()
-                .as_ref()
-                .and_then(|d| d.references.iter().find(|r| r.id == id))
+            self.draft()
+                .as_deref()
+                .and_then(|d| d.passages.iter().find(|r| r.id == id))
                 .is_some_and(|r| self.unresolved.borrow().contains(r)),
         )
     }
@@ -206,11 +235,11 @@ impl Pane {
             .visible(false)
             .build();
         panel.append(&connection_scroll);
-        let references = gtk::ListBox::new();
-        references.set_selection_mode(gtk::SelectionMode::Single);
-        references.add_css_class("navigation-list");
+        let passage_list = gtk::ListBox::new();
+        passage_list.set_selection_mode(gtk::SelectionMode::Single);
+        passage_list.add_css_class("navigation-list");
         let links = gtk::ScrolledWindow::builder()
-            .child(&references)
+            .child(&passage_list)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .max_content_height(120)
             .propagate_natural_height(true)
@@ -241,7 +270,6 @@ impl Pane {
             passage_request: Cell::new(0),
             gutter,
             actions: gio::SimpleActionGroup::new(),
-            history: RefCell::new(readero::notebook::History::default()),
             decorations: RefCell::new(None),
             tags_dirty: Cell::new(true),
             tags_present: Cell::new(false),
@@ -258,11 +286,17 @@ impl Pane {
             unresolved: RefCell::new(passages::Failures::default()),
             retry,
             close,
-            references,
-            reference_names: RefCell::new(Vec::new()),
-            reference_scroll: links,
+            passage_list,
+            passage_names: RefCell::new(Vec::new()),
+            passage_scroll: links,
             record: RefCell::new(None),
-            draft: RefCell::new(None),
+            session: RefCell::new(None),
+            user_action: Cell::new(0),
+            interrupted: Cell::new(false),
+            continuing: Cell::new(false),
+            composing: Cell::new(false),
+            continuation_expiry: Cell::new(false),
+            action_now: Cell::new(false),
             dirty: Cell::new(false),
             saving: Cell::new(0),
             suppress: Cell::new(false),
@@ -278,21 +312,17 @@ impl Pane {
     fn snapshot(&self) -> Option<(DocumentRecord, Notebook)> {
         let record = self.record.borrow().clone()?;
         self.capture_context();
-        let mut draft = self.draft.borrow_mut();
-        let draft = draft.as_mut()?;
-        let buffer = self.editor.buffer();
-        draft.cursor = draft.cursor.min(buffer.char_count());
-        draft.selection = draft.selection.min(buffer.char_count());
-        draft.top = draft.top.min(buffer.char_count());
-        Some((record, draft.clone()))
+        let draft = self.draft()?.clone();
+        Some((record, draft))
     }
 
     fn capture_selection(&self) {
         if self.editor.is_mapped() {
             let buffer = self.editor.buffer();
-            if let Some(draft) = self.draft.borrow_mut().as_mut() {
-                draft.cursor = buffer.cursor_position();
-                draft.selection = buffer.iter_at_mark(&buffer.selection_bound()).offset();
+            let cursor = buffer.cursor_position();
+            let bound = buffer.iter_at_mark(&buffer.selection_bound()).offset();
+            if let Some(session) = self.session.borrow_mut().as_mut() {
+                session.set_selection(cursor, bound);
             }
         }
     }
@@ -301,8 +331,8 @@ impl Pane {
         self.capture_selection();
         if self.editor.is_mapped() && !self.restore_scroll.get() {
             let top = self.top();
-            if let Some(draft) = self.draft.borrow_mut().as_mut() {
-                draft.top = top;
+            if let Some(session) = self.session.borrow_mut().as_mut() {
+                session.set_top(top);
             }
         }
     }
@@ -313,6 +343,14 @@ impl Pane {
         for adjustment in [self.scroll.hadjustment(), self.scroll.vadjustment()] {
             adjustment.set_value(adjustment.value());
         }
+    }
+
+    /// Nothing typed from now on continues the previous input: the caret moved,
+    /// focus left, or the buffer changed other than by typing.
+    fn interrupt_input(&self) {
+        self.interrupted.set(true);
+        self.continuing.set(false);
+        self.composing.set(false);
     }
 
     fn cancel_restore(&self) {
@@ -405,7 +443,7 @@ impl Shell {
         let weak = Rc::downgrade(self);
         self.notebook.retry.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
-                if s.notebook.draft.borrow().is_none() {
+                if s.notebook.draft().is_none() {
                     s.load_notebook();
                 } else {
                     s.save();
@@ -432,13 +470,11 @@ impl Shell {
                 if n.suppress.get() || !n.panel.is_visible() {
                     return;
                 }
-                if let Some(draft) = n.draft.borrow_mut().as_mut() {
+                if let Some(session) = n.session.borrow_mut().as_mut() {
                     if split.orientation() == gtk::Orientation::Horizontal {
-                        draft.width = (split.width() - split.position())
-                            .clamp(Notebook::MIN_WIDTH, Notebook::MAX_SIZE);
+                        session.set_width(split.width() - split.position());
                     } else {
-                        draft.height = (split.height() - split.position())
-                            .clamp(Notebook::MIN_HEIGHT, Notebook::MAX_SIZE);
+                        session.set_height(split.height() - split.position());
                     }
                 }
                 s.notebook_changed();
@@ -464,7 +500,7 @@ impl Shell {
             if let Some(s) = weak.upgrade() {
                 let n = &s.notebook;
                 n.suppress.set(true);
-                if let Some(draft) = n.draft.borrow().as_ref() {
+                if let Some(draft) = n.draft().as_deref() {
                     let buffer = n.editor.buffer();
                     buffer.select_range(
                         &buffer.iter_at_offset(draft.cursor),
@@ -488,6 +524,10 @@ impl Shell {
             buffer.add_mark(mark, &buffer.start_iter());
         }
         n.editor.set_buffer(Some(&buffer));
+        n.user_action.set(0);
+        n.interrupt_input();
+        n.interrupted.set(false);
+        n.action_now.set(false);
         self.wire_notebook_buffer();
     }
 
@@ -523,8 +563,7 @@ impl Shell {
         let n = &self.notebook;
         n.serial.set(n.serial.get() + 1);
         n.record.replace(record);
-        n.draft.take();
-        n.history.replace(readero::notebook::History::default());
+        n.session.take();
         n.pending_passage.take();
         n.pending_relink.take();
         n.selection_available.set(false);
@@ -538,7 +577,7 @@ impl Shell {
         n.restore_scroll.set(false);
         n.visibility_intent.set(None);
         n.suppress.set(false);
-        self.render_references();
+        self.render_passages();
         self.layout_notebook();
         if n.record.borrow().is_some() {
             self.load_notebook();
@@ -580,15 +619,14 @@ impl Shell {
                         &buffer.iter_at_offset(draft.cursor),
                         &buffer.iter_at_offset(draft.selection),
                     );
-                    n.history.replace(readero::notebook::History::default());
                     n.restore_scroll.set(true);
                     n.editor.set_editable(n.panel.is_sensitive());
-                    n.draft.replace(Some(draft));
+                    n.session.replace(Some(Editor::new(draft)));
                     n.tags_dirty.set(true);
                     n.suppress.set(false);
                     s.show_notebook();
                     s.restore_notebook_scroll();
-                    s.render_references();
+                    s.render_passages();
                     s.queue_connections();
                     s.notebook_status();
                     s.notebook_location();
@@ -613,8 +651,8 @@ impl Shell {
         if self.focus.get() {
             self.toggle_focus();
         }
-        if let Some(draft) = self.notebook.draft.borrow_mut().as_mut() {
-            draft.visible = visible;
+        if let Some(session) = self.notebook.session.borrow_mut().as_mut() {
+            session.set_visible(visible);
         } else {
             self.notebook.visibility_intent.set(Some(visible));
         }
@@ -631,13 +669,11 @@ impl Shell {
     pub(super) fn show_notebook(&self) {
         let visible = self.current.borrow().is_some()
             && !self.focus.get()
-            && self.notebook.visibility_intent.get().unwrap_or_else(|| {
-                self.notebook
-                    .draft
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|d| d.visible)
-            });
+            && self
+                .notebook
+                .visibility_intent
+                .get()
+                .unwrap_or_else(|| self.notebook.draft().as_deref().is_some_and(|d| d.visible));
         self.set_notebook_visible(visible);
         self.layout_notebook();
     }
@@ -681,13 +717,13 @@ impl Shell {
             if vertical { -1 } else { Notebook::MIN_WIDTH },
             if vertical { Notebook::MIN_HEIGHT } else { -1 },
         );
-        let draft = n.draft.borrow();
+        let draft = n.draft();
         let extent = if vertical {
             n.split.height()
         } else {
             n.split.width()
         };
-        let desired = draft.as_ref().map_or(
+        let desired = draft.as_deref().map_or(
             if vertical {
                 Notebook::DEFAULT_HEIGHT
             } else {
@@ -707,7 +743,7 @@ impl Shell {
         if !n.restore_scroll.get() || !n.editor.is_mapped() || n.restore_idle.borrow().is_some() {
             return;
         }
-        if let Some(draft) = n.draft.borrow().as_ref() {
+        if let Some(draft) = n.draft().as_deref() {
             // GTK defers scrolling to a mark until the relevant lines have been
             // laid out. A raw adjustment value can clamp against temporary bounds.
             let buffer = n.editor.buffer();
@@ -722,7 +758,7 @@ impl Shell {
             if let Some(s) = weak.upgrade() {
                 let n = &s.notebook;
                 n.restore_idle.take();
-                if n.draft.borrow().is_some() {
+                if n.draft().is_some() {
                     let buffer = n.editor.buffer();
                     n.suppress.set(true);
                     let top = n
@@ -742,7 +778,7 @@ impl Shell {
 
     fn notebook_changed(self: &Rc<Self>) {
         let n = &self.notebook;
-        if n.suppress.get() || n.draft.borrow().is_none() {
+        if n.suppress.get() || n.draft().is_none() {
             return;
         }
         n.dirty.set(true);
@@ -772,7 +808,7 @@ impl Shell {
 
     pub(super) fn notebook_status(&self) {
         let n = &self.notebook;
-        if n.draft.borrow().is_none() {
+        if n.draft().is_none() {
             return;
         }
         let status = self.reading_state.status();
@@ -804,11 +840,11 @@ impl Shell {
             (rotated || self.notebook.selection_available.get())
                 && !self.notebook.capture_pending.get()
                 && self.can_interact()
-                && self.notebook.draft.borrow().is_some(),
+                && self.notebook.draft().is_some(),
         );
         let locator = self.record_for_save().and_then(|r| r.locator);
         self.notebook.attach.set_sensitive(
-            locator.is_some() && self.can_interact() && self.notebook.draft.borrow().is_some(),
+            locator.is_some() && self.can_interact() && self.notebook.draft().is_some(),
         );
         self.notebook.location.set_text(
             &locator.map_or_else(|| "Waiting for a reading position…".into(), |l| l.label()),
@@ -822,24 +858,16 @@ impl Shell {
         let Some(locator) = self.record_for_save().and_then(|r| r.locator) else {
             return;
         };
-        self.notebook_metadata(|draft| {
-            draft.references.push(Reference {
-                passage: None,
-                id: uuid::Uuid::new_v4().to_string(),
-                label: locator.label(),
-                locator,
-            });
-            Ok(())
-        });
-        self.render_references();
-        self.notebook_changed();
+        if self.notebook_edit(|e| e.save_location(locator)).is_some() {
+            self.render_passages();
+        }
     }
 
-    pub(in crate::desktop::shell) fn render_references(self: &Rc<Self>) {
+    pub(in crate::desktop::shell) fn render_passages(self: &Rc<Self>) {
         let focus = gtk::prelude::RootExt::focus(&self.window);
         let focused_name = self
             .notebook
-            .reference_names
+            .passage_names
             .borrow()
             .iter()
             .find_map(|(id, name)| {
@@ -856,22 +884,21 @@ impl Shell {
                         )
                     })
             });
-        let list = &self.notebook.references;
+        let list = &self.notebook.passage_list;
         while let Some(child) = list.first_child() {
             list.remove(&child);
         }
-        self.notebook.reference_names.borrow_mut().clear();
-        let references = self
+        self.notebook.passage_names.borrow_mut().clear();
+        let passages = self
             .notebook
-            .draft
-            .borrow()
-            .as_ref()
+            .draft()
+            .as_deref()
             .map(|d| {
-                d.references
+                d.passages
                     .iter()
                     .map(|r| {
                         let location = r.locator.label();
-                        let location = if r.passage.is_none() {
+                        let location = if r.quotation.is_none() {
                             format!("{location} · no quotation")
                         } else {
                             location
@@ -881,7 +908,7 @@ impl Shell {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        for (id, label, location) in references {
+        for (id, label, location) in passages {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
             let follow = icon_button("go-jump-symbolic", "Read this saved passage");
             follow.set_focus_on_click(false);
@@ -901,9 +928,9 @@ impl Shell {
                 .build();
             name.set_tooltip_text(Some("Reference name — for example, Worked example 1"));
             name.update_property(&[gtk::accessible::Property::Label("Passage reference name")]);
-            self.wire_reference_name(&name);
+            self.wire_passage_name(&name);
             self.notebook
-                .reference_names
+                .passage_names
                 .borrow_mut()
                 .push((id.clone(), name.clone()));
             let rename_id = id.clone();
@@ -911,16 +938,9 @@ impl Shell {
             let weak = Rc::downgrade(self);
             name.connect_changed(move |entry| {
                 if let Some(s) = weak.upgrade()
-                    && s.reference_name_accepts_input(entry, serial)
+                    && s.passage_name_accepts_input(entry, serial)
                 {
-                    s.notebook_metadata(|draft| {
-                        if let Some(reference) =
-                            draft.references.iter_mut().find(|r| r.id == rename_id)
-                        {
-                            reference.label = entry.text().into();
-                        }
-                        Ok(())
-                    });
+                    s.notebook_edit(|e| e.rename(&rename_id, &entry.text()));
                 }
             });
             let details = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -955,7 +975,7 @@ impl Shell {
         }
         self.refresh_notebook_actions();
         if let Some((id, (start, end))) = focused_name
-            && let Some(name) = self.notebook.reference_name(&id)
+            && let Some(name) = self.notebook.passage_name(&id)
         {
             name.grab_focus();
             name.select_region(start, end);

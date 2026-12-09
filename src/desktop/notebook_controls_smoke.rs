@@ -73,26 +73,12 @@ impl Shell {
             buffer.cursor_position(),
             buffer.iter_at_mark(&buffer.selection_bound()).offset(),
         );
-        let initial = self
-            .notebook
-            .draft
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .references
-            .clone();
-        let name = self.notebook.reference_name(id).unwrap();
+        let initial = self.notebook.draft().as_deref().unwrap().passages.clone();
+        let name = self.notebook.passage_name(id).unwrap();
         name.grab_focus();
         let delegate = name.delegate().unwrap().downcast::<gtk::Text>().unwrap();
         delegate.insert_text(" native rename", &mut -1);
-        let renamed = self
-            .notebook
-            .draft
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .references
-            .clone();
+        let renamed = self.notebook.draft().as_deref().unwrap().passages.clone();
         checks["reference_delegate_edits_shared_model"] = json!(renamed != initial);
         let keys = name.observe_controllers();
         let keyboard = (0..keys.n_items())
@@ -104,8 +90,8 @@ impl Shell {
             &[&gdk::Key::z, &0u32, &gdk::ModifierType::CONTROL_MASK],
         );
         checks["reference_keyboard_undo_uses_shared_history"] =
-            json!(self.notebook.draft.borrow().as_ref().unwrap().references == initial);
-        let rebuilt = self.notebook.reference_name(id).unwrap();
+            json!(self.notebook.draft().as_deref().unwrap().passages == initial);
+        let rebuilt = self.notebook.passage_name(id).unwrap();
         checks["reference_undo_preserves_editing_focus"] = json!(
             gtk::prelude::RootExt::focus(&self.window)
                 .is_some_and(|focus| focus == rebuilt || focus.is_ancestor(&rebuilt))
@@ -124,9 +110,9 @@ impl Shell {
             ],
         );
         checks["reference_keyboard_redo_uses_shared_history"] =
-            json!(self.notebook.draft.borrow().as_ref().unwrap().references == renamed);
+            json!(self.notebook.draft().as_deref().unwrap().passages == renamed);
         // Activate the menu's actual action from the native GtkText delegate.
-        let current = self.notebook.reference_name(id).unwrap();
+        let current = self.notebook.passage_name(id).unwrap();
         let menu = current.extra_menu().unwrap();
         let action = menu
             .item_attribute_value(0, "action", None)
@@ -136,8 +122,8 @@ impl Shell {
         let text = current.delegate().unwrap().downcast::<gtk::Text>().unwrap();
         text.activate_action(&action, None).unwrap();
         checks["reference_context_undo_uses_shared_history"] =
-            json!(self.notebook.draft.borrow().as_ref().unwrap().references == initial);
-        let current = self.notebook.reference_name(id).unwrap();
+            json!(self.notebook.draft().as_deref().unwrap().passages == initial);
+        let current = self.notebook.passage_name(id).unwrap();
         let action = current
             .extra_menu()
             .unwrap()
@@ -153,10 +139,10 @@ impl Shell {
             .activate_action(&action, None)
             .unwrap();
         checks["reference_context_redo_uses_shared_history"] =
-            json!(self.notebook.draft.borrow().as_ref().unwrap().references == renamed);
+            json!(self.notebook.draft().as_deref().unwrap().passages == renamed);
         self.notebook_undo(false);
         settle(150).await;
-        let current = self.notebook.reference_name(id).unwrap();
+        let current = self.notebook.passage_name(id).unwrap();
         current.grab_focus();
         let text = current.delegate().unwrap().downcast::<gtk::Text>().unwrap();
         let clipboard = text.clipboard();
@@ -165,14 +151,14 @@ impl Shell {
         // The native Ctrl+V action signal starts GTK's asynchronous paste.
         text.emit_by_name::<()>("paste-clipboard", &[]);
         checks["reference_delayed_native_paste_started"] = json!(provider.started().await);
-        self.render_references();
+        self.render_passages();
         release.send(()).await.unwrap();
         settle(100).await;
         checks["retired_reference_paste_preserves_model_and_redo"] = json!(
-            self.notebook.draft.borrow().as_ref().unwrap().references == initial
-                && self.notebook.history.borrow().can_redo()
+            self.notebook.draft().as_deref().unwrap().passages == initial
+                && self.notebook.can_redo()
         );
-        let current = self.notebook.reference_name(id).unwrap();
+        let current = self.notebook.passage_name(id).unwrap();
         let text = current.delegate().unwrap().downcast::<gtk::Text>().unwrap();
         let (provider, release) = DelayedClipboard::install(&clipboard);
         settle(50).await;
@@ -187,7 +173,7 @@ impl Shell {
         release.send(()).await.unwrap();
         settle(100).await;
         checks["reference_modal_paste_is_rejected"] = json!(
-            self.notebook.draft.borrow().as_ref().unwrap().references == initial
+            self.notebook.draft().as_deref().unwrap().passages == initial
                 && current.text() == initial.iter().find(|r| r.id == id).unwrap().label
         );
         dialog.close();
@@ -219,7 +205,7 @@ impl Shell {
         settle(100).await;
         checks["body_modal_clipboard_cannot_edit_buffer_or_model"] = json!(
             buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) == before
-                && self.notebook.draft.borrow().as_ref().unwrap().text == before
+                && self.notebook.draft().as_deref().unwrap().text == before
         );
         dialog.close();
         settle(150).await;
@@ -267,14 +253,7 @@ impl Shell {
             checks[format!("{mode}_late_paste_cannot_mutate_new_document")] = json!(
                 old != fresh
                     && fresh.char_count() == 0
-                    && self
-                        .notebook
-                        .draft
-                        .borrow()
-                        .as_ref()
-                        .unwrap()
-                        .text
-                        .is_empty()
+                    && self.notebook.draft().as_deref().unwrap().text.is_empty()
             );
             checks[format!("{mode}_retired_buffer_rejects_delivery")] =
                 json!(old.text(&old.start_iter(), &old.end_iter(), true) == before);
