@@ -449,11 +449,11 @@ impl Shell {
             checks["continuous_fresh_selection_after_scroll_is_available"] =
                 json!(self.notebook.capture_probe().1 && self.notebook.capture_probe().2);
             checks["continuous_layout_controls_completed"] = json!(false);
-            self.passage_script(include_str!("../../tests/continuous.js"))
+            self.passage_script(include_str!("../../tests/views.js"))
                 .await;
             for _ in 0..300 {
                 let result = self
-                    .passage_script("JSON.stringify(globalThis.readeroContinuousChecks ?? null)")
+                    .passage_script("JSON.stringify(globalThis.readeroViewChecks ?? null)")
                     .await;
                 if let Some(results) = result.as_object() {
                     checks["continuous_layout_controls_completed"] =

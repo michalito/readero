@@ -1,5 +1,5 @@
 import * as CFI from "./foliate/epubcfi.js";
-import { locatorFor, textIndex } from "./anchors.js";
+import { locatorFor, textIndex, textRoot } from "./anchors.js";
 
 const MAX_BYTES = 65536;
 export class UnresolvedPassage extends Error {}
@@ -8,7 +8,6 @@ const fail = () => {
     "This passage needs relinking. Its words could not be identified confidently.",
   );
 };
-const textRoot = (doc) => doc.body ?? doc.documentElement;
 const sameRange = (a, b) =>
   a &&
   b &&
@@ -48,12 +47,7 @@ function hasSelectedText(range) {
   return false;
 }
 
-function stream(doc) {
-  const index = textIndex(textRoot(doc));
-  if (index.text === undefined)
-    index.text = index.entries.map((e) => e.node.textContent).join("");
-  return index;
-}
+const stream = (doc) => textIndex(textRoot(doc));
 function offsetAt(doc, node, offset) {
   const index = stream(doc);
   if (node.nodeType === Node.TEXT_NODE && index.offsets.has(node))

@@ -4,7 +4,6 @@
 //! packaged by [`markdown`] and may load sidecars from its own directory.
 //! File I/O happens on a worker, never in GTK.
 use crate::{document::*, markdown};
-use serde::Serialize;
 use std::{
     fs::File,
     io::Read,
@@ -20,15 +19,8 @@ const MAX_EXPANDED: u64 = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 const MAX_MARKDOWN: u64 = 32 * 1024 * 1024;
 
-#[derive(Clone, Serialize)]
-pub struct ResourceInfo {
-    pub name: String,
-    pub size: u64,
-}
-
 pub struct Publication {
     source: Source,
-    pub entries: Vec<ResourceInfo>,
     /// The hash of a Markdown source; the size and modification time of an
     /// EPUB, which is too large to hash on every open.
     pub revision: String,
@@ -129,7 +121,7 @@ impl Publication {
                 "This EPUB contains too many resources.".into(),
             ));
         }
-        let mut entries = Vec::new();
+        let mut container = false;
         let mut expanded = 0u64;
         for index in 0..archive.len() {
             let entry = archive.by_index(index)?;
@@ -148,19 +140,15 @@ impl Publication {
                     "This EPUB expands beyond the current 512 MiB limit.".into(),
                 ));
             }
-            entries.push(ResourceInfo {
-                name: entry.name().into(),
-                size: entry.size(),
-            });
+            container |= entry.name() == "META-INF/container.xml";
         }
-        if !entries.iter().any(|x| x.name == "META-INF/container.xml") {
+        if !container {
             return Err(Error::Invalid(
                 "This archive does not contain an EPUB publication.".into(),
             ));
         }
         Ok(Self {
             source: Source::Epub(archive),
-            entries,
             revision: revision(path)?,
         })
     }
@@ -180,14 +168,6 @@ impl Publication {
             .map(Path::to_path_buf)
             .ok_or_else(|| Error::Invalid("Choose a document file.".into()))?;
         Ok(Self {
-            entries: package
-                .resources
-                .iter()
-                .map(|(name, data)| ResourceInfo {
-                    name: (*name).into(),
-                    size: data.len() as u64,
-                })
-                .collect(),
             source: Source::Markdown {
                 generated: package.resources,
                 folder,

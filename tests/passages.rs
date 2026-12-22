@@ -30,6 +30,19 @@ fn notebook() -> Notebook {
     n
 }
 
+/// A position is compared with its stored form, so reading it back may not
+/// round its last digit.
+#[test]
+fn stored_coordinates_read_back_exactly() {
+    let mut locator = point();
+    if let Anchor::Pdf { x, y, .. } = &mut locator.anchor {
+        *x = 423.21999999999997;
+        *y = 0.1 + 0.2;
+    }
+    let stored = serde_json::to_string(&locator).unwrap();
+    assert_eq!(serde_json::from_str::<Locator>(&stored).unwrap(), locator);
+}
+
 #[test]
 fn payload_v1_upgrades_without_inventing_quotations_or_sections() {
     let mut legacy = notebook();

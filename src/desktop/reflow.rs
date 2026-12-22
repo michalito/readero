@@ -1,6 +1,7 @@
 use gtk::{gio, glib, prelude::*};
 use readero::{
     document::*,
+    passage::Quotation,
     resource::{self, Publication},
 };
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,9 @@ pub fn fail_next_start() {
 pub fn delay_next_start(milliseconds: u64) {
     START_DELAY_MS.set(milliseconds);
 }
-const POLICY: &str = "default-src 'none'; script-src readero:; style-src 'unsafe-inline' readero:; img-src blob: data: readero:; font-src blob: data: readero:; connect-src readero:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
+/// Applies to the reader and to every chapter it frames, on top of the policy
+/// each chapter carries. Publisher styles, pictures and fonts arrive as blobs.
+const POLICY: &str = "default-src 'none'; script-src readero:; style-src 'unsafe-inline' blob: readero:; img-src blob: data: readero:; font-src blob: data: readero:; connect-src readero:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 #[derive(Clone, Deserialize)]
 pub struct TocItem {
@@ -40,12 +43,35 @@ pub struct SearchItem {
     pub label: String,
     pub locator: Locator,
 }
-#[derive(Deserialize)]
-pub struct Message {
-    pub generation: u64,
-    #[serde(flatten)]
-    pub event: Event,
+/// What the shell asks of the reading surface; `Surface.command` answers.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Command<'a> {
+    Next,
+    Previous,
+    Settings {
+        settings: &'a Settings,
+    },
+    Goto {
+        locator: &'a Locator,
+    },
+    Href {
+        href: &'a str,
+    },
+    Passage {
+        locator: &'a Locator,
+        passage: &'a Quotation,
+    },
+    Search {
+        query: &'a str,
+    },
+    /// Reports the reading position again.
+    Snapshot,
+    Escape,
+    Dispose,
 }
+/// What the reading surface tells the shell. `Ready` ends opening; `Error`
+/// means that opening failed, and is never sent afterwards.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Event {
@@ -92,8 +118,6 @@ pub enum Event {
 struct Config<'a> {
     revision: &'a str,
     host: &'a str,
-    generation: u64,
-    entries: &'a [resource::ResourceInfo],
     settings: &'a Settings,
     locator: &'a Option<Locator>,
     format: Format,
@@ -109,16 +133,13 @@ impl Reflow {
     pub fn new(
         publication: Publication,
         record: &DocumentRecord,
-        generation: u64,
         changed: bool,
-        on_message: impl Fn(Message) + 'static,
+        on_event: impl Fn(Event) + 'static,
     ) -> Self {
         let host = format!("document-{}", uuid::Uuid::new_v4());
         let config = serde_json::to_string(&Config {
             revision: &record.revision,
             host: &host,
-            generation,
-            entries: &publication.entries,
             settings: &record.settings,
             locator: &record.locator,
             format: record.format,
@@ -186,19 +207,17 @@ impl Reflow {
             if text.len() > 2 * 1024 * 1024 {
                 return;
             }
-            if let Ok(message) = serde_json::from_str::<Message>(&text) {
-                on_message(message);
+            if let Ok(event) = serde_json::from_str(&text) {
+                on_event(event);
             }
         });
         manager.register_script_message_handler("readero", Some(WORLD));
         let boot = format!(
-            "import('readero://app/reader.js').then(m => m.start({config}, value => window.webkit.messageHandlers.readero.postMessage(value))).catch(e => window.webkit.messageHandlers.readero.postMessage(JSON.stringify({{generation:{generation},type:'error',message:e.message}})));"
+            "import('readero://app/reader.js').then(m => m.start({config}, value => window.webkit.messageHandlers.readero.postMessage(value))).catch(e => window.webkit.messageHandlers.readero.postMessage(JSON.stringify({{type:'error',message:e.message}})));"
         );
         #[cfg(feature = "smoke")]
         let boot = if FAIL_NEXT_START.replace(false) {
-            format!(
-                "window.webkit.messageHandlers.readero.postMessage(JSON.stringify({{generation:{generation},type:'error',message:'Injected renderer startup failure'}}));"
-            )
+            "window.webkit.messageHandlers.readero.postMessage(JSON.stringify({type:'error',message:'Injected renderer startup failure'}));".into()
         } else {
             boot
         };
@@ -267,8 +286,9 @@ impl Reflow {
         view.load_uri("readero://app/reader.html");
         Self { view, alive }
     }
-    pub fn command(&self, value: serde_json::Value) {
-        let script = format!("globalThis.readeroCommand?.({value});");
+    pub fn command(&self, command: Command) {
+        let command = serde_json::to_string(&command).expect("serializable command");
+        let script = format!("globalThis.readeroCommand?.({command});");
         self.view
             .evaluate_javascript(&script, Some(WORLD), None, gio::Cancellable::NONE, |_| {});
     }
@@ -320,7 +340,7 @@ impl Reflow {
         if let Some(manager) = self.view.user_content_manager() {
             manager.unregister_script_message_handler("readero", Some(WORLD));
         }
-        self.command(serde_json::json!({"type":"dispose"}));
+        self.command(Command::Dispose);
         self.view.stop_loading();
     }
 }
@@ -349,6 +369,11 @@ fn asset(path: &str) -> Option<&'static str> {
         "reader.html" => Some(include_str!("../../assets/reader.html")),
         "reader.css" => Some(include_str!("../../assets/reader.css")),
         "reader.js" => Some(include_str!("../../assets/reader.js")),
+        "publication.js" => Some(include_str!("../../assets/publication.js")),
+        "styles.js" => Some(include_str!("../../assets/styles.js")),
+        "surface.js" => Some(include_str!("../../assets/surface.js")),
+        "paged.js" => Some(include_str!("../../assets/paged.js")),
+        "timing.js" => Some(include_str!("../../assets/timing.js")),
         "search.js" => Some(include_str!("../../assets/search.js")),
         "anchors.js" => Some(include_str!("../../assets/anchors.js")),
         "passages.js" => Some(include_str!("../../assets/passages.js")),

@@ -485,19 +485,18 @@ impl Shell {
         let committed = Cell::new(None);
         let notices = RefCell::new(Vec::<String>::new());
         let weak = Rc::downgrade(self);
-        let reader = Reflow::new(publication, &record, serial, changed, move |mut message| {
+        let reader = Reflow::new(publication, &record, changed, move |mut event| {
             let Some(s) = weak.upgrade() else {
                 return;
             };
             if let Some(generation) = committed.get() {
-                message.generation = generation;
-                s.web_message(message);
+                s.reflow_event(generation, event);
                 return;
             }
             if !s.is_open(serial) {
                 return;
             }
-            match &message.event {
+            match &event {
                 reflow::Event::Ready { .. } => {
                     let pending = s
                         .opening
@@ -514,7 +513,7 @@ impl Shell {
                         .then(|| record.locator.clone())
                         .flatten();
                     if let Some(latest) = &restore
-                        && let reflow::Event::Ready { locator, .. } = &mut message.event
+                        && let reflow::Event::Ready { locator, .. } = &mut event
                     {
                         // Ready describes the earlier staging snapshot. Keep
                         // the final active location until the renderer catches up.
@@ -529,8 +528,7 @@ impl Shell {
                     reader.view.set_sensitive(true);
                     s.surface.replace(Some(Surface::Reflow(reader)));
                     s.wire_reflow_passages();
-                    message.generation = generation;
-                    s.web_message(message);
+                    s.reflow_event(generation, event);
                     s.opening_controls(true);
                     if let Some(locator) = restore {
                         s.goto(Destination::Locator(locator), false);
@@ -599,15 +597,15 @@ impl Shell {
         self.save();
     }
 
-    pub(super) fn web_message(self: &Rc<Self>, message: reflow::Message) {
-        if !self.is_current(message.generation) {
+    pub(super) fn reflow_event(self: &Rc<Self>, generation: u64, event: reflow::Event) {
+        if !self.is_current(generation) {
             return;
         }
         if self.candidate_mapped() {
             // A location posted before the active reader was hidden can arrive
             // while its replacement lays out. Keep it for commit_open's save,
             // without letting the hidden reader change the candidate's UI.
-            if let reflow::Event::Location { locator, .. } = message.event
+            if let reflow::Event::Location { locator, .. } = event
                 && self.is_ready()
                 && locator.validate().is_ok()
                 && let Some(record) = self.current.borrow_mut().as_mut()
@@ -617,7 +615,7 @@ impl Shell {
             }
             return;
         }
-        match message.event {
+        match event {
             reflow::Event::Selection { serial, available } => {
                 self.source_selection(serial, available)
             }
@@ -636,7 +634,7 @@ impl Shell {
                         })
                         .collect(),
                 );
-                self.ready(message.generation, &title);
+                self.ready(generation, &title);
                 if let Some(locator) = locator {
                     let section = match &locator.anchor {
                         Anchor::Reflow { section, .. } => section + 1,
@@ -682,18 +680,13 @@ impl Shell {
             }
             reflow::Event::External { href } => self.external(&href),
             reflow::Event::Related { href } => self.related(&href),
-            reflow::Event::Notice { message } => self.toast(&message),
             reflow::Event::Escape { handled } => {
                 if !handled {
                     self.escape_chrome();
                 }
             }
-            reflow::Event::Error { message } => {
-                if self.is_ready() {
-                    self.toast(&message);
-                } else {
-                    self.error(&message);
-                }
+            reflow::Event::Notice { message } | reflow::Event::Error { message } => {
+                self.toast(&message)
             }
         }
     }
@@ -1069,7 +1062,7 @@ impl Shell {
                             s.notebook.editor.set_editable(s.notebook.draft().is_some());
                             s.opening_controls(true);
                             if let Some(Surface::Reflow(reader)) = s.surface.borrow().as_ref() {
-                                reader.command(serde_json::json!({"type":"snapshot"}));
+                                reader.command(reflow::Command::Snapshot);
                             }
                             s.arm_reload();
                         }

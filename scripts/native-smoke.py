@@ -122,7 +122,8 @@ for key in ['continuous', 'paged', 'jump', 'renderer', 'reopened']:
 stress = [item for item in report.get('stress', []) if isinstance(item, dict)]
 if stress:
     checks['stress_passages_visible'] = all(item.get('anchorVisible') for item in stress)
-    checks['bounded_chapter_frames'] = max(item.get('mounted', 0) for item in stress) <= 5
+    # Chapters too short to fill the window may be loaded in greater numbers.
+    checks['bounded_chapter_frames'] = max(item['tall'] for item in stress) <= 5
 log = (args.output / 'native.log').read_text()
 checks['no_native_criticals'] = '-CRITICAL **' not in log and 'panicked at' not in log
 if args.passages_only:

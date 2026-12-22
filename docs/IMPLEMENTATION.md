@@ -1,6 +1,119 @@
 # Implementation and quality record
 
-Updated 9 December 2026 · Readero 0.1.1 personal preview
+Updated 22 December 2026 · Readero 0.1.1 personal preview
+
+## Reading surface review · 22 December 2026
+
+This review covers the web part of EPUB and Markdown reading: how a publication
+is loaded, laid out, moved through and remembered. It had grown inside one
+400-line function with about ten shared variables, and nothing in it had been
+reviewed on its own. It is now four parts:
+
+- `publication.js` is the only user of the EPUB engine. It fetches, sanitizes,
+  resolves names and links, and gives sections that can always be displayed.
+- `styles.js` decides how the publisher's styles and the reader's appearance
+  combine.
+- `continuous.js` and the new `paged.js` are two views behind one contract,
+  described at the top of `continuous.js`. Movement by the person is an event;
+  layout changes and arrivals are not.
+- `surface.js` owns the reading position, a queue of navigation and layout
+  steps, passages, search and links. `reader.js` is only the bridge.
+
+Each defect below was reproduced in real WebKitGTK 2.52 with the unmodified
+code before it was fixed:
+
+- **Changing from Pages to Scroll went back to the start of the chapter**
+  whenever the page began exactly at a paragraph. The position was recorded
+  correctly, as a place between two elements, but Scroll measured the
+  element around it, usually the whole chapter. The checks that a passage is
+  visible measured it the same way and passed. The new test finds the quoted
+  words in the page instead. For the same reason Pages opened a position at white
+  space that is not drawn on the chapter's first page. Both views now share one
+  answer to what is drawn at a place.
+- **Publisher stylesheets never applied.** The engine serves them as blobs, and
+  the web view's own policy did not allow blobs as styles. Every linked
+  stylesheet of every EPUB was dropped, in both modes, so Publisher style had
+  nothing to show. Allowing them made the next three points necessary.
+- **A chapter could grow without end.** A frame is as tall as its content, so a
+  height in viewport units grew with the frame: past a million pixels within
+  three seconds for one inline `100vh`. Such units in declarations now become
+  the pixels they stood for when the chapter loaded, and a chapter that still
+  keeps growing with its frame is stopped after a few steps.
+- The reader's styles form the first cascade layer of each chapter. Ordinary
+  declarations in it yield to any publisher rule and important ones prevail over
+  any, however specific. The palette replaces all publisher colors, except in
+  Publisher style on light or warm paper, where both halves of the publisher's
+  pairs are kept. Absolute type sizes are scaled by the size setting and stay
+  exact in Publisher style and in artwork.
+- **Scroll could not leave short front matter.** Five chapters were loaded, and
+  the window moved only when the chapter at the top changed. A cover, title,
+  copyright page, dedication and epigraph fill less than that, so the first
+  chapter could not be reached. Now chapters are loaded until there is a screen
+  to scroll to beyond both edges, and at least two on each side. Long chapters
+  still keep at most five frames.
+- **One unreadable chapter could keep a book from opening.** In Scroll, a file
+  missing from the archive stalled for 15 seconds and then failed the opening.
+  Pages showed the previous chapter in its place and saved that as the position.
+  A short page now stands in for such a chapter, and it is tried again whenever
+  it is loaded. A position, bookmark or passage saved in it is left untouched.
+- **A spine entry that names nothing shifted every later link** by one chapter,
+  because the engine drops the entry and still counts it. After the last link,
+  closing the window reported that changes were not saved.
+- **A `%` in a file name removed the table of contents,** since names were
+  decoded up to three times. Names with an encoded reserved character, such as
+  `Q%26A.xhtml`, were never found.
+- **A failed navigation left the position unsettled for good,** so it was no
+  longer saved. A step that fails is now reported and changes nothing, and
+  closing waits at most 1.5 seconds before it saves the last known place.
+- Changing the appearance reloaded every chapter; it now restyles them in place.
+  A jump within loaded chapters reloaded them too. It now takes about 25 ms
+  instead of 125 ms in a small synthetic book, and a chapter is shown before its
+  neighbors load.
+- Following a link into the last screen of a book, or reopening an edited file
+  there, saved the passage at the top of the screen instead of the target, which
+  cannot be scrolled that far. The place asked for is now what is saved.
+- Pages of pictures had no position in Scroll. Their height within the chapter
+  is now saved. Where no words are on screen because of a picture, the picture is
+  the place, instead of the words below it.
+- Moving the keyboard focus to another page in Pages now counts as moving there.
+
+Saved data is unchanged. Positions, bookmarks and quotations keep their format
+and meaning, and section names stay the same for books that opened before.
+
+Coordinates of PDF positions now read back exactly as they were written; the
+JSON library rounded the last digit of some, which one native check rejected.
+
+The native side sends typed commands, as it already received typed events.
+Messages no longer carry a generation, which the shell overwrote, and the list
+of archive entries sent to the page is gone, because nothing read it.
+
+For the first time since October the native flows were run again, in an isolated
+Ubuntu 26.04 container with synthetic data and private Xvfb and D-Bus sessions.
+WebKit's user-namespace sandbox was disabled only there; this is not sandbox
+qualification. All 2,486 native checks pass across Markdown, EPUB, PDF, passage,
+notebook and startup-recovery flows. The new irregular EPUB fixture combines
+short front matter, a missing chapter, unusual names and viewport-sized styles.
+The same traversal check compiled into the previous code finds no contents in it
+and gets stuck while scrolling.
+
+The core suite has 100 Rust tests and the desktop build 104, with strict Clippy,
+10 installer tests and 204 checks in the reader's own scripts. The view tests
+now use only the public contract. Most fixes were broken again on purpose, one
+at a time, to confirm that a test notices. The independent review took five
+passes and found 23 defects, several of them in the previous code as well; all
+but one are fixed, and the last, an unbalanced load while the whole page is
+being closed, has no effect.
+
+Twelve public sample books were read in Pages and Scroll, changing between them
+and looking for the quoted words on screen. The previous code lost the place in 16
+of 149 changes, the new code in none of 147. In the test harness, opening a long
+novel in Scroll took about 290 ms instead of 410 ms. These are observations on one
+machine, not performance qualification.
+
+Limits that remain: viewport units keep the size of the window in which the
+chapter was loaded. A publisher rule that depends on the height of the window
+through a media query sees the height of the frame. A stylesheet that turns the
+text vertical is followed in Pages and set horizontally in Scroll.
 
 ## Notebook editing review · 9 December 2026
 
@@ -617,9 +730,9 @@ The [PRD](MVP_PRD.md) remains the acceptance baseline. This preview is ready for
 - `desktop/pdf.rs` adapts Papers models, native page coordinates, async loading, search, and settled restoration.
 - `desktop/reflow.rs` owns WebKit setup, local resource delivery, lifecycle cancellation, and typed messages. The native bridge exists only in a named script world.
 - `desktop/shell.rs` coordinates a single active document; controls, home, navigation, and persistence live in separate modules.
-- `assets/reader.js`, `continuous.js`, and `anchors.js` own reflow presentation and position restoration; `passages.js` owns selected quotation capture, verification and indication. Continuous reading keeps at most five neighboring chapter frames, including during replacement loads. The pinned foliate-js paginator has a local patch for standalone SVG spine documents: body-free DOM access and a single fitted page. Papers' manual bindings add safe rectangle construction and selection-style access; generated bindings and the engine remain unchanged.
+- `assets/surface.js` owns the reading position and the order of navigation and layout; `reader.js` connects it to the native side. `publication.js` loads and sanitizes sections and is the only user of the EPUB engine; `styles.js` combines publisher styles with the reader's appearance. `continuous.js` and `paged.js` are the two views behind one contract, `anchors.js` names and finds positions, and `passages.js` owns selected quotation capture, verification and indication. Continuous reading keeps at most five neighboring chapter frames, and more only while chapters are too short to fill a screen beyond each edge. The pinned foliate-js files have two local patches, listed in `vendor/README.md`. Papers' manual bindings add safe rectangle construction and selection-style access; generated bindings and the engine remain unchanged.
 
-Native calls remain on the GTK thread except work dispatched through Papers' scheduler. ZIP/Markdown resource work uses background tasks. PDFs have a 64 MiB page cache; reflow resources are tied to the active document. Search is incremental and capped at 500 displayed matches. Save events coalesce at 750 ms with a two-second maximum requested interval; closing awaits a settled renderer checkpoint and the final save, with a visible failure and a choice to keep the window open. The checkpoint has a three-second deadline.
+Native calls remain on the GTK thread except work dispatched through Papers' scheduler. ZIP/Markdown resource work uses background tasks. PDFs have a 64 MiB page cache; reflow resources are tied to the active document. Search is incremental and capped at 500 displayed matches. Save events coalesce at 750 ms with a two-second maximum requested interval; closing awaits a renderer checkpoint and the final save, with a visible failure and a choice to keep the window open. The checkpoint returns the last known place when navigation takes longer than 1.5 seconds, and has a three-second deadline.
 
 The resource boundary combines a per-document random host, canonical path checks, archive size/expansion limits, an ephemeral WebKit session, navigation policy, content sanitization, document CSP, disabled authored JavaScript markup, and a private native-message world. These are tested boundaries, not a claim that a general-purpose rendering engine has no security defects.
 
