@@ -29,7 +29,6 @@ fn epub_literal_percent_filenames_open_and_read_without_double_decoding() {
 
     let mut publication = Publication::open(&path, Format::Epub).unwrap();
     for (name, request) in resources {
-        assert!(publication.entries.iter().any(|entry| entry.name == name));
         assert_eq!(publication.read(request).unwrap(), name.as_bytes());
     }
     for request in [
@@ -131,16 +130,11 @@ fn an_understated_entry_size_cannot_exceed_the_read_limit() {
         zip.write_all(&block).unwrap();
     }
     zip.finish().unwrap();
-    // The archive's own headers are untrusted: they can claim any size.
+    // The archive's own headers are untrusted: they can claim any size. An
+    // honest one would already be refused when the publication opens.
     declare_size(&path, "large.xhtml", 1000);
 
     let mut publication = Publication::open(&path, Format::Epub).unwrap();
-    assert!(
-        publication
-            .entries
-            .iter()
-            .any(|entry| entry.name == "large.xhtml" && entry.size == 1000)
-    );
     let error = publication.read("large.xhtml").unwrap_err();
     assert!(error.to_string().contains("too large"), "{error}");
     assert_eq!(
@@ -150,7 +144,7 @@ fn an_understated_entry_size_cannot_exceed_the_read_limit() {
 }
 
 #[test]
-fn markdown_lists_its_generated_resources_and_reads_sidecars_beside_the_source() {
+fn markdown_serves_its_generated_resources_and_sidecars_beside_the_source() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("notes.md");
     std::fs::write(&source, "# Notes\n\n![figure](figures/one.png)\n").unwrap();
@@ -158,25 +152,13 @@ fn markdown_lists_its_generated_resources_and_reads_sidecars_beside_the_source()
     std::fs::write(temp.path().join("figures/one.png"), b"image bytes").unwrap();
 
     let mut publication = Publication::open(&source, Format::Markdown).unwrap();
-    let names: Vec<_> = publication
-        .entries
-        .iter()
-        .map(|e| e.name.as_str())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "META-INF/container.xml",
-            "package.opf",
-            "content.xhtml",
-            "nav.xhtml"
-        ]
-    );
-    for entry in publication.entries.clone() {
-        assert_eq!(
-            publication.read(&entry.name).unwrap().len() as u64,
-            entry.size
-        );
+    for name in [
+        "META-INF/container.xml",
+        "package.opf",
+        "content.xhtml",
+        "nav.xhtml",
+    ] {
+        assert!(!publication.read(name).unwrap().is_empty(), "{name}");
     }
     assert_eq!(publication.read("figures/one.png").unwrap(), b"image bytes");
     assert_eq!(

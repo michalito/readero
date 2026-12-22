@@ -90,10 +90,18 @@ export function textIndex(root) {
     entries.push({ node, offset: length });
     length += node.length;
   }
-  index = { entries, offsets, length };
+  index = {
+    entries,
+    offsets,
+    length,
+    get text() {
+      return (this.joined ??= entries.map(({ node }) => node.data).join(""));
+    },
+  };
   textIndexes.set(root, index);
   return index;
 }
+export const textRoot = (doc) => doc.body ?? doc.documentElement;
 function textPoint(range) {
   if (range.startContainer.nodeType === Node.TEXT_NODE)
     return { node: range.startContainer, offset: range.startOffset };
@@ -125,24 +133,45 @@ function matchesQuote(range, locator, doc) {
   if (!locator.quote) return true; // Legacy locators may have no quote.
   const point = textPoint(range);
   if (!point) return false;
-  const index = textIndex(doc.body ?? doc.documentElement);
-  const offset = index.offsets.get(point.node);
+  const { offsets, text } = textIndex(textRoot(doc));
+  const offset = offsets.get(point.node);
   if (offset === undefined) return false;
   const start = offset + point.offset - (locator.quote_offset ?? 0);
-  const text = index.entries.map(({ node }) => node.textContent).join("");
-  return (
-    start >= 0 &&
-    text.slice(start, start + locator.quote.length) === locator.quote
-  );
+  return start >= 0 && text.startsWith(locator.quote, start);
 }
 
+const proportion = (fraction) => Math.max(0, Math.min(1, fraction || 0));
+
+/** Names a position. Without text to quote there is only a height within the
+ * chapter: `range` is null for a page of pictures, and an unreadable chapter
+ * has nothing of its own to name. */
 export function locatorFor(book, index, range, fraction = 0) {
-  if (!range || !book.sections[index]) return null;
-  fraction = svgPositions.get(range) ?? fraction;
+  const chapter = book.sections[index];
+  if (!chapter) return null;
+  const geometric = {
+    version: 1,
+    kind: "reflow",
+    href: chapter.id,
+    cfi: "",
+    section: index,
+    fraction: chapter.unreadable
+      ? 0
+      : proportion(svgPositions.get(range) ?? fraction),
+    quote: "",
+    quote_offset: 0,
+    block: "",
+    block_offset: null,
+  };
+  // A CFI cannot express a point within artwork that is the whole document.
+  if (
+    !range ||
+    chapter.unreadable ||
+    range.startContainer === range.startContainer.ownerDocument.documentElement
+  )
+    return geometric;
   const anchor = range.cloneRange();
   anchor.collapse(true);
-  const point =
-    anchor.startContainer.localName === "svg" ? null : textPoint(anchor);
+  const point = textPoint(anchor);
   const element =
     anchor.startContainer.nodeType === Node.ELEMENT_NODE
       ? anchor.startContainer
@@ -158,29 +187,19 @@ export function locatorFor(book, index, range, fraction = 0) {
     if (/[\uDC00-\uDFFF]/.test(point.node.textContent[end] ?? "")) end++;
     quote = point.node.textContent.slice(begin, end);
     quoteOffset = point.offset - begin;
-    const doc = point.node.ownerDocument;
-    const documentIndex = textIndex(doc.body ?? doc.documentElement);
-    const position = documentIndex.offsets.get(point.node);
-    if (position !== undefined && documentIndex.length)
-      fraction = (position + point.offset) / documentIndex.length;
+    const whole = textIndex(textRoot(point.node.ownerDocument));
+    const position = whole.offsets.get(point.node);
+    if (position !== undefined && whole.length)
+      fraction = (position + point.offset) / whole.length;
     if (block) {
       const position = textIndex(block).offsets.get(point.node);
       if (position !== undefined) blockOffset = position + point.offset;
     }
   }
   return {
-    version: 1,
-    kind: "reflow",
-    href: book.sections[index].id,
-    // Root-level SVG anchors represent a geometric position, which a CFI
-    // cannot encode. Persist the section and proportional position instead.
-    cfi:
-      anchor.startContainer ===
-      anchor.startContainer.ownerDocument?.documentElement
-        ? ""
-        : CFI.joinIndir(book.sections[index].cfi, CFI.fromRange(anchor)),
-    section: index,
-    fraction: Math.max(0, Math.min(1, fraction || 0)),
+    ...geometric,
+    cfi: CFI.joinIndir(chapter.cfi, CFI.fromRange(anchor)),
+    fraction: proportion(fraction),
     quote,
     quote_offset: quoteOffset,
     block: block?.id ?? "",
@@ -214,13 +233,9 @@ export function resolveLocator(book, locator, changed = false) {
     index,
     recovery: "cfi",
     anchor: (doc) => {
-      if (
-        doc.documentElement.localName === "svg" &&
-        !locator.cfi &&
-        !locator.quote
-      ) {
+      if (!locator.cfi && !locator.quote && !locator.block) {
         result.recovery = "fraction";
-        return Math.max(0, Math.min(1, locator.fraction || 0));
+        return proportion(locator.fraction);
       }
       const block = locator.block ? doc.getElementById(locator.block) : null;
       if (!changed && resolved?.index === index) {
@@ -247,56 +262,88 @@ export function resolveLocator(book, locator, changed = false) {
           ? rangeInBlock(block, locator.block_offset)
           : block;
       }
+      const root = textRoot(doc);
+      const { text, length } = textIndex(root);
       if (locator.quote) {
-        const text = textIndex(doc.body ?? doc.documentElement)
-          .entries.map(({ node }) => node.textContent)
-          .join("");
         const offset = text.indexOf(locator.quote);
         if (offset >= 0 && text.indexOf(locator.quote, offset + 1) < 0) {
           result.recovery = "quote";
-          return rangeInBlock(
-            doc.body ?? doc.documentElement,
-            offset + (locator.quote_offset ?? 0),
-          );
+          return rangeInBlock(root, offset + (locator.quote_offset ?? 0));
         }
       }
       result.recovery = "approximate";
       // A text fraction provides a nearby passage after a destructive edit.
-      const text = textIndex(doc.body ?? doc.documentElement);
-      if (text.length)
-        return rangeInBlock(
-          doc.body ?? doc.documentElement,
-          Math.floor(text.length * (locator.fraction || 0)),
-        );
-      return Math.max(0, Math.min(1, locator.fraction || 0));
+      return length
+        ? rangeInBlock(root, Math.floor(length * proportion(locator.fraction)))
+        : proportion(locator.fraction);
     },
   };
   return result;
 }
 
+/** What is drawn at a place: the place itself if anything is, or else the next
+ * visible thing, as an element or a range. A place is often a point between two
+ * elements or at white space that collapses, and its container can be the whole
+ * chapter. */
+export function drawnAt(place) {
+  // The box of a link or a span is its line of text; a picture in it is taller.
+  if (place?.nodeType) {
+    const contents = place.ownerDocument.createRange();
+    contents.selectNodeContents(place);
+    const { top, height } = contents.getBoundingClientRect();
+    return height && top < place.getBoundingClientRect().top ? contents : place;
+  }
+  if (!place?.startContainer || svgPositions.has(place)) return place;
+  if (place.getBoundingClientRect().height) return place;
+  const { startContainer, startOffset } = place;
+  if (startContainer.nodeType === Node.TEXT_NODE)
+    return (
+      drawnText(startContainer, startOffset) ?? startContainer.parentElement
+    );
+  for (
+    let next = startContainer.childNodes[startOffset];
+    next;
+    next = next.nextSibling
+  ) {
+    const drawn = next.nodeType === Node.TEXT_NODE ? drawnText(next, 0) : next;
+    if (drawn?.getBoundingClientRect?.().height) return drawn;
+  }
+  return startContainer;
+}
+
+/** The first text drawn from an offset on. Usually that is the next character,
+ * but any amount of white space can collapse before it. */
+function drawnText(node, offset) {
+  const range = node.ownerDocument.createRange();
+  range.setStart(node, offset);
+  for (let length = 1; ; length *= 8) {
+    range.setEnd(node, Math.min(node.length, offset + length));
+    if (range.getBoundingClientRect().height) return range;
+    if (offset + length >= node.length) return null;
+  }
+}
+
+/** Where a place is drawn: a range, usually collapsed, or an element. */
 export function rangeRect(anchor) {
   const fraction = svgPositions.get(anchor);
-  if (fraction !== undefined) {
-    const rect = anchor.startContainer.getBoundingClientRect();
-    return new DOMRect(
-      rect.left,
-      rect.top + fraction * rect.height,
-      rect.width,
-      1,
-    );
+  if (fraction === undefined) return drawnAt(anchor)?.getBoundingClientRect?.();
+  const rect = anchor.startContainer.getBoundingClientRect();
+  return new DOMRect(
+    rect.left,
+    rect.top + fraction * rect.height,
+    rect.width,
+    1,
+  );
+}
+
+/** The place of the first picture between two heights of a page, or null. */
+export function pictureBetween(doc, top, bottom) {
+  for (const picture of doc.querySelectorAll("img,video,:not(svg *)>svg")) {
+    const rect = picture.getBoundingClientRect();
+    if (!rect.height || rect.bottom <= top || rect.top >= bottom) continue;
+    const range = doc.createRange();
+    range.setStartBefore(picture);
+    return range;
   }
-  if (typeof anchor?.cloneRange === "function") {
-    const rect = anchor.getBoundingClientRect();
-    if (rect.height) return rect;
-    const range = anchor.cloneRange();
-    if (
-      range.startContainer.nodeType === Node.TEXT_NODE &&
-      range.startOffset < range.startContainer.length
-    ) {
-      range.setEnd(range.startContainer, range.startOffset + 1);
-      return range.getBoundingClientRect();
-    }
-    return anchor.startContainer.parentElement?.getBoundingClientRect() ?? rect;
-  }
-  return anchor?.getBoundingClientRect?.();
+  return null;
 }

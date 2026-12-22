@@ -138,31 +138,76 @@
     reformattedRange.startContainer.textContent ===
       " passage continues here." &&
     reformattedRange.startOffset === 1;
+  // A place between elements is drawn where the next visible one begins.
+  const pageFrame = document.createElement("iframe");
+  document.body.append(pageFrame);
+  try {
+    const page = pageFrame.contentDocument;
+    page.body.innerHTML =
+      '<p style="height:300px">First.</p>\n<style></style><p id="second">\n  Second.</p>\n';
+    const second = page.getElementById("second");
+    const top = second.getBoundingClientRect().top;
+    const at = (node, offset) => {
+      const range = page.createRange();
+      range.setStart(node, offset);
+      return rangeRect(range);
+    };
+    const near = (rect) => rect.height > 0 && Math.abs(rect.top - top) < 6;
+    checks.place_between_elements_is_drawn_at_the_next =
+      near(at(page.body, 1)) && near(at(page.body, 3)) && top > 300;
+    const long = page.createElement("p");
+    long.textContent = `${"word ".repeat(400)}\n      then`;
+    page.body.append(long);
+    const text = long.firstChild;
+    const space = at(text, text.length - 8);
+    checks.collapsed_space_is_drawn_with_the_words_after_it =
+      near(at(second.firstChild, 0)) &&
+      near(at(second, 0)) &&
+      Math.abs(space.top - at(text, text.length - 4).top) < 3 &&
+      space.top - long.getBoundingClientRect().top > 100;
+  } finally {
+    pageFrame.remove();
+  }
   // A standalone illustration can contain a caption far from the viewport.
   const frame = document.createElement("iframe");
   document.body.append(frame);
-  const svgUrl = URL.createObjectURL(new Blob([
-    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="4000"><rect width="400" height="4000" fill="gray"/><text x="20" y="80">Caption</text></svg>',
-  ], { type: "image/svg+xml" }));
+  const svgUrl = URL.createObjectURL(
+    new Blob(
+      [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="4000"><rect width="400" height="4000" fill="gray"/><text x="20" y="80">Caption</text></svg>',
+      ],
+      { type: "image/svg+xml" },
+    ),
+  );
   try {
-    const loaded = new Promise(resolve => frame.onload = resolve);
+    const loaded = new Promise((resolve) => (frame.onload = resolve));
     frame.src = svgUrl;
     await loaded;
     const svgDoc = frame.contentDocument;
     const rootRect = svgDoc.documentElement.getBoundingClientRect();
-    const positions = [0.25, 0.75].map(fraction => {
-      const range = rangeAt(svgDoc, 24, rootRect.top + fraction * rootRect.height);
+    const positions = [0.25, 0.75].map((fraction) => {
+      const range = rangeAt(
+        svgDoc,
+        24,
+        rootRect.top + fraction * rootRect.height,
+      );
       const locator = locatorFor(book, 0, range);
       return { range, locator, fraction };
     });
     checks.svg_caption_does_not_collapse_artwork_positions = positions.every(
       ({ range, locator, fraction }) =>
-        !locator.cfi && !locator.quote &&
+        !locator.cfi &&
+        !locator.quote &&
         Math.abs(locator.fraction - fraction) < 0.001 &&
-        Math.abs(rangeRect(range).top - (rootRect.top + fraction * rootRect.height)) < 1 &&
+        Math.abs(
+          rangeRect(range).top - (rootRect.top + fraction * rootRect.height),
+        ) < 1 &&
         resolveLocator(book, locator).anchor(svgDoc) === fraction,
     );
-  } finally { frame.remove(); URL.revokeObjectURL(svgUrl); }
+  } finally {
+    frame.remove();
+    URL.revokeObjectURL(svgUrl);
+  }
   globalThis.readeroAnchorChecks = checks;
 })().catch((error) => {
   globalThis.readeroAnchorChecks = { error: String(error) };

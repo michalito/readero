@@ -79,9 +79,11 @@ export async function searchRanges(
   return results;
 }
 
-/** Always finish the active search, including empty or unreadable sections. */
+/** Always finish the active search, including empty or unreadable sections.
+ * However many sections fail, `onError` is called once. */
 export async function searchBook(book, query, update, cancelled, onError) {
   const items = [];
+  let failed = false;
   try {
     if (!query.trim()) return;
     for (let index = 0; index < book.sections.length; index++) {
@@ -102,7 +104,8 @@ export async function searchBook(book, query, update, cancelled, onError) {
         }
       } catch (error) {
         if (cancelled()) return;
-        onError(error);
+        if (!failed) onError(error);
+        failed = true;
       }
       if (items.length >= 500) break;
       update({ type: "search", query, items: items.slice(), complete: false });

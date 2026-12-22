@@ -13,9 +13,11 @@ impl Shell {
                     pdf.previous()
                 }
             }
-            Some(Surface::Reflow(reflow)) => {
-                reflow.command(serde_json::json!({"type":if next{"next"}else{"previous"}}))
-            }
+            Some(Surface::Reflow(reflow)) => reflow.command(if next {
+                reflow::Command::Next
+            } else {
+                reflow::Command::Previous
+            }),
             None => {}
         }
     }
@@ -34,10 +36,10 @@ impl Shell {
             }
             (Some(Surface::Pdf(pdf)), Destination::PdfLink(link)) => pdf.view.handle_link(&link),
             (Some(Surface::Reflow(reflow)), Destination::Locator(locator)) => {
-                reflow.command(serde_json::json!({"type":"goto","locator":locator}))
+                reflow.command(reflow::Command::Goto { locator: &locator })
             }
             (Some(Surface::Reflow(reflow)), Destination::Href(href)) => {
-                reflow.command(serde_json::json!({"type":"href","href":href}))
+                reflow.command(reflow::Command::Href { href: &href })
             }
             _ => {}
         }
@@ -129,9 +131,7 @@ impl Shell {
         });
         match self.surface.borrow().as_ref() {
             Some(Surface::Pdf(pdf)) => pdf.find(query),
-            Some(Surface::Reflow(reflow)) => {
-                reflow.command(serde_json::json!({"type":"search","query":query}))
-            }
+            Some(Surface::Reflow(reflow)) => reflow.command(reflow::Command::Search { query }),
             None => {}
         }
     }

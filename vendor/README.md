@@ -8,7 +8,12 @@ dependencies. See `PAPERS-COPYING` and the binding package license declarations.
 
 `assets/foliate` contains the EPUB, CFI and paginator modules from foliate-js,
 commit `78914aef4466eb960965702401634c2cb348e9b1`, with its MIT license.
-Readero's own continuous controller lives outside that directory.
+It is used only through `assets/publication.js` and `assets/paged.js`; everything
+else in `assets/` is Readero's own. Two local patches are kept small on purpose:
+
+- `paginator.js` accepts standalone SVG documents, which have no body.
+- `epub.js` percent-decodes a resource name once, where it is resolved. Upstream
+  decodes it up to three times, so a literal `%` in a name lost the contents.
 
 Update each group deliberately and run the renderer qualification suite;
 neither upstream's crate version alone nor its development branch is a pin.

@@ -67,6 +67,33 @@ with zipfile.ZipFile(root / 'reading.epub') as source, zipfile.ZipFile(root / 's
     target.writestr('cover.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="1600"><rect width="400" height="1600" fill="#40684b"/><circle cx="200" cy="1200" r="100" fill="#f5efdf"/></svg>')
 print('Created standalone SVG cover EPUB fixture')
 
+# Irregularities found in ordinary books: front matter shorter than a window, a
+# publisher stylesheet sized by the viewport, a literal percent in a file name,
+# a chapter missing from the archive and a spine entry that names nothing.
+with zipfile.ZipFile(root / 'reading.epub') as source, zipfile.ZipFile(root / 'irregular.epub', 'w') as target:
+    front = ['Title', 'Copyright', 'For my parents', 'Epigraph']
+    link = '<link rel="stylesheet" type="text/css" href="style.css"/>'
+    for item in source.infolist():
+        data = source.read(item.filename)
+        if item.filename == 'chapter-3.xhtml':
+            continue
+        if item.filename.startswith('chapter-'):
+            data = data.decode().replace('</title>', '</title>' + link, 1).encode()
+        if item.filename in ('package.opf', 'nav.xhtml'):
+            data = data.decode().replace('chapter-5.xhtml', '100%25%20real.xhtml').encode()
+        if item.filename == 'chapter-5.xhtml':
+            item.filename = '100% real.xhtml'
+        if item.filename == 'package.opf':
+            pages = ''.join(f'<item id="f{n}" href="front-{n}.xhtml" media-type="application/xhtml+xml"/>' for n in range(len(front)))
+            spine = ''.join(f'<itemref idref="f{n}"/>' for n in range(len(front)))
+            data = data.decode().replace('<manifest>', '<manifest><item id="style" href="style.css" media-type="text/css"/>' + pages).replace(
+                '<spine><itemref idref="c0"/>', '<spine><itemref idref="c0"/><itemref idref="nothing"/>' + spine).encode()
+        target.writestr(item, data)
+    for n, text in enumerate(front):
+        target.writestr(f'front-{n}.xhtml', f'<html xmlns="{ns}"><head><title>{text}</title>{link}</head><body><p>{text}</p></body></html>')
+    target.writestr('style.css', 'h1 { height: 100vh; margin: 2em 0; font-variant: small-caps } p { font-size: 16px }')
+print('Created irregular EPUB fixture')
+
 # EPUB 2 uses NCX navigation and a spine toc attribute, rather than EPUB 3 nav.
 with zipfile.ZipFile(root / 'reading.epub') as source, zipfile.ZipFile(root / 'reading-epub2.epub', 'w') as target:
     for item in source.infolist():

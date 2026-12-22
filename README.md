@@ -205,7 +205,9 @@ The scale harness uses a private headless GNOME compositor and virtual keyboard
 at 100%, 125%, 150%, and 200%, checking the actual GDK backend and surface scale.
 It never changes the current desktop's display settings. GNOME Shell and Python
 GI are required; repeat `--file` to cover multiple formats. The fixture generator
-also creates an EPUB 2/NCX book, a 1,200-page PDF, and an 80-page image-only PDF.
+also creates an EPUB 2/NCX book, an irregular EPUB (short front matter, a missing
+chapter, unusual names and viewport-sized publisher styles), a 1,200-page PDF, and
+an 80-page image-only PDF.
 
 Add `--orca` to the accessibility command to run real Orca announcement and
 keyboard checks. It requires Orca, Speech Dispatcher, and Python Xlib, and uses

@@ -574,9 +574,9 @@ impl Shell {
             settle(250).await;
             let row = self.list().row_at_index(0);
             let status = self.label("search_status").text();
-            self.web_message(reflow::Message {
-                generation: self.generation(),
-                event: reflow::Event::Search {
+            self.reflow_event(
+                self.generation(),
+                reflow::Event::Search {
                     query: "reading".into(),
                     items: vec![reflow::SearchItem {
                         label: "Late result".into(),
@@ -584,7 +584,7 @@ impl Shell {
                     }],
                     complete: true,
                 },
-            });
+            );
             self.pdf_search_results(1);
             checks[format!("late_search_preserves_sidebar_{selected}")] = json!(
                 self.list().row_at_index(0) == row && self.label("search_status").text() == status
@@ -595,12 +595,12 @@ impl Shell {
         let back = self.back.take();
         let forward = self.forward.take();
         self.sync_controls();
-        self.web_message(reflow::Message {
-            generation: self.generation(),
-            event: reflow::Event::Jump {
+        self.reflow_event(
+            self.generation(),
+            reflow::Event::Jump {
                 locator: Some(locator),
             },
-        });
+        );
         checks["internal_link_enables_back"] =
             json!(self.button("back_button").is_sensitive() && self.back.borrow().len() == 1);
         self.back.replace(back);
@@ -617,9 +617,14 @@ impl Shell {
                     include_str!("../../tests/anchors.js"),
                     "readeroAnchorChecks",
                 ),
+                (include_str!("../../tests/views.js"), "readeroViewChecks"),
                 (
-                    include_str!("../../tests/continuous.js"),
-                    "readeroContinuousChecks",
+                    include_str!("../../tests/publication.js"),
+                    "readeroPublicationChecks",
+                ),
+                (
+                    include_str!("../../tests/surface.js"),
+                    "readeroSurfaceChecks",
                 ),
                 (include_str!("../../tests/search.js"), "readeroSearchChecks"),
                 (
@@ -650,6 +655,14 @@ impl Shell {
                     }
                 }
             }
+        }
+
+        if matches!(self.surface.borrow().as_ref(), Some(Surface::Reflow(_))) {
+            let traversal = self.check_traversal().await;
+            checks
+                .as_object_mut()
+                .expect("regression results")
+                .extend(traversal.as_object().expect("traversal results").clone());
         }
 
         let pdf = match self.surface.borrow().as_ref() {
@@ -697,6 +710,71 @@ impl Shell {
         }
         checks
     }
+    /// Every chapter has to be reached, from the contents and by scrolling.
+    async fn check_traversal(self: &Rc<Self>) -> Value {
+        let mut checks = json!({});
+        let original = self.record_for_save().expect("ready before traversal");
+        let contents: Vec<_> = self
+            .toc
+            .borrow()
+            .iter()
+            .filter_map(|item| match &item.target {
+                Destination::Href(href) => Some(href.clone()),
+                _ => None,
+            })
+            .collect();
+        self.change_settings(|settings| settings.mode = Mode::Scroll);
+        let last = self.renderer_diagnostics().await["sections"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_sub(1);
+        if last == 0 {
+            self.change_settings(|settings| *settings = original.settings);
+            return checks;
+        }
+        checks["contents_are_listed"] = json!(!contents.is_empty());
+        let mut astray = Vec::new();
+        for href in contents.iter().take(40) {
+            self.goto(Destination::Href(href.clone()), false);
+            settle(60).await;
+            let reached = self.renderer_diagnostics().await;
+            if reached["locator"]["href"].as_str() != href.split('#').next() {
+                astray.push(json!({"entry": href, "reached": reached["locator"]["href"]}));
+            }
+        }
+        if !astray.is_empty() {
+            eprintln!("READERO_SMOKE contents lead elsewhere: {}", json!(astray));
+        }
+        checks["contents_open_their_own_chapters"] = json!(astray.is_empty());
+
+        let start = serde_json::from_value(json!({
+            "version": 1, "kind": "reflow", "href": "", "cfi": "", "section": 0,
+            "fraction": 0.0, "quote": "", "block": "",
+        }));
+        self.goto(Destination::Locator(start.expect("first section")), false);
+        let mut place = self.renderer_diagnostics().await["locator"].clone();
+        let mut still = 0;
+        for _ in 0..150 {
+            self.turn(true);
+            settle(60).await;
+            let next = self.renderer_diagnostics().await["locator"].clone();
+            still = if next == place { still + 1 } else { 0 };
+            place = next;
+            if still == 5 || place["section"] == last {
+                break;
+            }
+        }
+        // A long book can outlast these turns, but must not stop before its end.
+        checks["scrolling_is_never_stuck"] = json!(still < 5 || place["section"] == last);
+
+        self.change_settings(|settings| *settings = original.settings);
+        if let Some(locator) = original.locator {
+            self.goto(Destination::Locator(locator), false);
+        }
+        self.renderer_diagnostics().await;
+        checks
+    }
+
     async fn check_editing(self: &Rc<Self>, directory: &std::path::Path) -> Value {
         let mut checks = self.check_reload_failure().await;
         checks.as_object_mut().expect("reload checks").extend(
@@ -986,14 +1064,14 @@ impl Shell {
             }
             checks[format!("same_document_candidate_mapped_{reload}")] =
                 json!(self.wait_candidate().await);
-            self.web_message(reflow::Message {
-                generation: self.generation(),
-                event: reflow::Event::Location {
+            self.reflow_event(
+                self.generation(),
+                reflow::Event::Location {
                     locator: late.clone(),
                     section: 1,
                     total: 1,
                 },
-            });
+            );
             self.wait_ready().await;
             let renderer = self.renderer_diagnostics().await;
             checks[format!("same_document_renderer_keeps_late_location_{reload}")] =
@@ -1027,15 +1105,15 @@ impl Shell {
         checks["reload_stops_after_latest_edit"] = json!(self.content().visible_child() == reader);
 
         let current = self.record_for_save().expect("latest revision ready");
-        self.web_message(reflow::Message {
-            generation: old_generation,
-            event: reflow::Event::Ready {
+        self.reflow_event(
+            old_generation,
+            reflow::Event::Ready {
                 title: "Obsolete reader".into(),
                 toc: Vec::new(),
                 locator: None,
                 total: 1,
             },
-        });
+        );
         checks["stale_ready_cannot_replace_reading_state"] =
             json!(self.record_for_save().is_some_and(|r| r.id == current.id
                 && r.title == current.title
@@ -1049,14 +1127,14 @@ impl Shell {
         if let Anchor::Reflow { fraction, .. } = &mut late_locator.anchor {
             *fraction = 0.4321;
         }
-        self.web_message(reflow::Message {
-            generation: self.generation(),
-            event: reflow::Event::Location {
+        self.reflow_event(
+            self.generation(),
+            reflow::Event::Location {
                 locator: late_locator.clone(),
                 section: 1,
                 total: 1,
             },
-        });
+        );
         checks["mapped_candidate_retains_active_location"] =
             json!(self.record_for_save().and_then(|r| r.locator) == Some(late_locator.clone()));
         let bookmarks = self

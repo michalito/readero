@@ -689,21 +689,45 @@ impl Shell {
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let result = pending.await;
-            let Some(s) = weak.upgrade() else { return; };
-            if !s.passage_request_current(generation, request, &saved) { return; }
+            let Some(s) = weak.upgrade() else {
+                return;
+            };
+            if !s.passage_request_current(generation, request, &saved) {
+                return;
+            }
             match result {
-                Ok(ResolveReply::Resolved(resolved)) if resolved.capture.quotation.validate(&resolved.capture.locator).is_ok() => {
-                    if !s.accept_resolved_passage(&saved, &resolved.capture, resolved.recovered) { return; }
-                    if let Some(current) = s.record_for_save().and_then(|r| r.locator) { s.push_history(current); }
+                Ok(ResolveReply::Resolved(resolved))
+                    if resolved
+                        .capture
+                        .quotation
+                        .validate(&resolved.capture.locator)
+                        .is_ok() =>
+                {
+                    if !s.accept_resolved_passage(&saved, &resolved.capture, resolved.recovered) {
+                        return;
+                    }
+                    if let Some(current) = s.record_for_save().and_then(|r| r.locator) {
+                        s.push_history(current);
+                    }
                     if let Some(Surface::Reflow(reader)) = s.surface.borrow().as_ref() {
-                        reader.command(serde_json::json!({"type":"passage", "locator":resolved.capture.locator, "passage":resolved.capture.quotation}));
+                        reader.command(reflow::Command::Passage {
+                            locator: &resolved.capture.locator,
+                            passage: &resolved.capture.quotation,
+                        });
                     }
                     s.sync_controls();
-                    if resolved.recovered { s.toast("Passage recovered from its quotation and context"); }
+                    if resolved.recovered {
+                        s.toast("Passage recovered from its quotation and context");
+                    }
                 }
                 Ok(ResolveReply::Unresolved) => s.passage_needs_relink(saved),
-                Ok(ResolveReply::Resolved(_)) => s.action_error("Could not open this passage. Please try again.", &Error::Invalid("The reader returned an invalid passage result.".into())),
-                Err(error) => s.action_error("Could not open this passage. Please try again.", &error),
+                Ok(ResolveReply::Resolved(_)) => s.action_error(
+                    "Could not open this passage. Please try again.",
+                    &Error::Invalid("The reader returned an invalid passage result.".into()),
+                ),
+                Err(error) => {
+                    s.action_error("Could not open this passage. Please try again.", &error)
+                }
             }
         });
     }

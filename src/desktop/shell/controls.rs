@@ -170,9 +170,9 @@ impl Shell {
         };
         match self.surface.borrow().as_ref() {
             Some(Surface::Pdf(pdf)) => pdf.settings(&settings),
-            Some(Surface::Reflow(reflow)) => {
-                reflow.command(serde_json::json!({"type":"settings","settings":settings}))
-            }
+            Some(Surface::Reflow(reflow)) => reflow.command(reflow::Command::Settings {
+                settings: &settings,
+            }),
             None => {}
         }
         self.sync_controls();
@@ -228,7 +228,7 @@ impl Shell {
         if self.is_ready()
             && let Some(Surface::Reflow(reflow)) = self.surface.borrow().as_ref()
         {
-            reflow.command(serde_json::json!({"type":"escape"}));
+            reflow.command(reflow::Command::Escape);
         } else {
             self.escape_chrome();
         }
