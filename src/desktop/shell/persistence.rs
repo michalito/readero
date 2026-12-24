@@ -47,11 +47,7 @@ impl Shell {
         if !self.is_ready() {
             return None;
         }
-        let mut record = self.current.borrow().clone()?;
-        if let Some(Surface::Pdf(pdf)) = self.surface.borrow().as_ref() {
-            record.locator = pdf.stable_location().or(record.locator);
-        }
-        Some(record)
+        self.current.borrow().clone()
     }
 
     pub(super) fn save(self: &Rc<Self>) {
@@ -77,7 +73,7 @@ impl Shell {
             .borrow_mut()
             .as_mut()
             .is_some_and(|record| self.reading_state.reconcile(record));
-        if changed && self.object::<gtk::DropDown>("sidebar_kind").selected() == 1 {
+        if changed && self.sidebar_kind() == navigation::BOOKMARKS {
             self.show_bookmarks();
         }
         let status = self.reading_state.status();

@@ -1,11 +1,10 @@
 use super::{
     pdf::{self, Pdf},
-    reflow::{self, Reflow},
+    reflow::Reflow,
+    surface::{Entry, Event, Matches, Surface, Target},
 };
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use papers_document::prelude::*;
-use papers_view::prelude::*;
 use readero::{document::*, reading_state::ReadingState, resource::Publication};
 use std::{
     cell::{Cell, RefCell},
@@ -21,24 +20,6 @@ mod probe;
 #[cfg(feature = "smoke")]
 mod smoke;
 
-enum Surface {
-    Pdf(Rc<Pdf>),
-    Reflow(Reflow),
-}
-#[derive(Clone)]
-enum Destination {
-    Locator(Locator),
-    Href(String),
-    PdfResult(papers_view::SearchResult),
-    PdfLink(papers_document::Link),
-}
-
-#[derive(Clone)]
-struct NavigationItem {
-    label: String,
-    depth: u32,
-    target: Destination,
-}
 #[derive(Clone, PartialEq)]
 struct HistoryEntry {
     path: PathBuf,
@@ -54,7 +35,7 @@ pub struct Shell {
     opening: opening::State,
     current: RefCell<Option<DocumentRecord>>,
     surface: RefCell<Option<Surface>>,
-    toc: RefCell<Vec<NavigationItem>>,
+    toc: RefCell<Vec<Entry>>,
     search_index: Cell<i32>,
     back: RefCell<Vec<HistoryEntry>>,
     forward: RefCell<Vec<HistoryEntry>>,
@@ -202,36 +183,6 @@ fn now() -> i64 {
         .unwrap_or_default()
         .as_millis() as i64
 }
-fn collect_outline(model: &gio::ListModel, depth: u32, items: &mut Vec<NavigationItem>) {
-    if depth > 20 {
-        return;
-    }
-    for index in 0..model.n_items() {
-        if items.len() >= 3000 {
-            return;
-        }
-        if let Some(outline) = model
-            .item(index)
-            .and_downcast::<papers_document::Outlines>()
-        {
-            if let Some(link) = outline.link() {
-                let label = outline
-                    .label()
-                    .or_else(|| link.title())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "Untitled section".into());
-                items.push(NavigationItem {
-                    label,
-                    depth,
-                    target: Destination::PdfLink(link),
-                });
-            }
-            if let Some(children) = outline.children() {
-                collect_outline(&children, depth + 1, items);
-            }
-        }
-    }
-}
 fn text(value: &str, class: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(value)
@@ -245,14 +196,4 @@ fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
         .tooltip_text(tooltip)
         .css_classes(["flat"])
         .build()
-}
-
-fn reflow_label(locator: &Locator, section: usize, total: usize) -> String {
-    if total == 1
-        && let Anchor::Reflow { fraction, .. } = locator.anchor
-    {
-        format!("{:.0}% read", fraction.clamp(0.0, 1.0) * 100.0)
-    } else {
-        format!("Section {section} of {total}")
-    }
 }

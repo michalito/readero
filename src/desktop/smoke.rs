@@ -1,5 +1,6 @@
 //! Opt-in native integration driver, excluded from ordinary builds.
 use super::*;
+use papers_document::prelude::*;
 use serde_json::{Value, json};
 use webkit6::prelude::*;
 
@@ -11,6 +12,8 @@ mod notebook_controls;
 mod passage_lifecycle;
 #[path = "passage_smoke.rs"]
 mod passages;
+#[path = "pdf_smoke.rs"]
+mod pdf_checks;
 #[path = "startup_smoke.rs"]
 mod startup;
 
@@ -75,6 +78,12 @@ impl Shell {
                 if ready {
                     if std::env::var_os("READERO_SMOKE_STARTUP_RECOVERY").is_some() {
                         report["startup_recovery"] = shell.check_startup_recovery(&directory).await;
+                        write_json(&directory.join("report.json"), &report);
+                        shell.close();
+                        return;
+                    }
+                    if std::env::var_os("READERO_SMOKE_PDF").is_some() {
+                        report["pdf"] = shell.check_pdf(&directory).await;
                         write_json(&directory.join("report.json"), &report);
                         shell.close();
                         return;
@@ -574,31 +583,36 @@ impl Shell {
             settle(250).await;
             let row = self.list().row_at_index(0);
             let status = self.label("search_status").text();
-            self.reflow_event(
+            self.surface_event(
                 self.generation(),
-                reflow::Event::Search {
+                Event::Matches(Matches {
                     query: "reading".into(),
-                    items: vec![reflow::SearchItem {
+                    items: vec![Entry {
                         label: "Late result".into(),
-                        locator: locator.clone(),
+                        depth: 0,
+                        target: Target::Place(locator.clone()),
                     }],
+                    total: Some(1),
                     complete: true,
-                },
+                }),
             );
-            self.pdf_search_results(1);
             checks[format!("late_search_preserves_sidebar_{selected}")] = json!(
                 self.list().row_at_index(0) == row && self.label("search_status").text() == status
             );
         }
         self.entry().set_text("");
+        kind.set_selected(2);
+        settle(400).await;
+        checks["empty_search_keeps_its_prompt"] =
+            json!(self.label("search_status").text() == "Search the whole document.");
         kind.set_selected(previous_kind);
         let back = self.back.take();
         let forward = self.forward.take();
         self.sync_controls();
-        self.reflow_event(
+        self.surface_event(
             self.generation(),
-            reflow::Event::Jump {
-                locator: Some(locator),
+            Event::Jump {
+                from: Some(locator),
             },
         );
         checks["internal_link_enables_back"] =
@@ -633,7 +647,7 @@ impl Shell {
                 ),
             ] {
                 let _ = view
-                    .evaluate_javascript_future(script, Some(reflow::WORLD), None)
+                    .evaluate_javascript_future(script, Some(crate::desktop::reflow::WORLD), None)
                     .await;
                 checks[result_name] = json!(false);
                 for _ in 0..300 {
@@ -641,7 +655,7 @@ impl Shell {
                     if let Ok(value) = view
                         .evaluate_javascript_future(
                             &format!("JSON.stringify(globalThis.{result_name} ?? null)"),
-                            Some(reflow::WORLD),
+                            Some(crate::desktop::reflow::WORLD),
                             None,
                         )
                         .await
@@ -680,24 +694,24 @@ impl Shell {
                         settings.pdf_scale = 3.0;
                     });
                     settle(500).await;
-                    let horizontal = pdf.scroll.hadjustment();
-                    let vertical = pdf.scroll.vadjustment();
-                    let (width, height) = pdf.model.document().expect("PDF").page_size(0);
+                    let horizontal = pdf.scroll().hadjustment();
+                    let vertical = pdf.scroll().vadjustment();
+                    let (width, height) = pdf.model().document().expect("PDF").page_size(0);
                     let width = if rotation % 180 == 0 { width } else { height };
                     // A mixed-size document's global scroll extent also includes
                     // blank gutter beside its narrower pages. Exercise readable
                     // panning positions on this page, not an entirely blank view.
                     let extent = (horizontal.upper() - horizontal.page_size())
-                        .min(width * pdf.model.scale() - horizontal.page_size());
+                        .min(width * pdf.model().scale() - horizontal.page_size());
                     let mut restored = extent > 0.0;
                     for fraction in [0.15, 0.5, 0.95] {
                         vertical.set_value(240.0);
                         horizontal.set_value(extent * fraction);
                         settle(100).await;
                         let expected = horizontal.value();
-                        let saved = pdf.location();
+                        let saved = pdf.visible_location();
                         horizontal.set_value(0.0);
-                        pdf.restore(saved);
+                        pdf.goto(&Target::Place(saved.expect("readable place")));
                         settle(350).await;
                         restored &= (horizontal.value() - expected).abs() < 2.0;
                     }
@@ -705,7 +719,7 @@ impl Shell {
                 }
             }
             self.change_settings(|settings| *settings = original.settings);
-            pdf.restore(original.locator);
+            pdf.goto(&Target::Place(original.locator.expect("place in a PDF")));
             settle(500).await;
         }
         checks
@@ -719,7 +733,7 @@ impl Shell {
             .borrow()
             .iter()
             .filter_map(|item| match &item.target {
-                Destination::Href(href) => Some(href.clone()),
+                Target::Href(href) => Some(href.clone()),
                 _ => None,
             })
             .collect();
@@ -735,7 +749,7 @@ impl Shell {
         checks["contents_are_listed"] = json!(!contents.is_empty());
         let mut astray = Vec::new();
         for href in contents.iter().take(40) {
-            self.goto(Destination::Href(href.clone()), false);
+            self.goto(Target::Href(href.clone()), false);
             settle(60).await;
             let reached = self.renderer_diagnostics().await;
             if reached["locator"]["href"].as_str() != href.split('#').next() {
@@ -751,7 +765,7 @@ impl Shell {
             "version": 1, "kind": "reflow", "href": "", "cfi": "", "section": 0,
             "fraction": 0.0, "quote": "", "block": "",
         }));
-        self.goto(Destination::Locator(start.expect("first section")), false);
+        self.goto(Target::Place(start.expect("first section")), false);
         let mut place = self.renderer_diagnostics().await["locator"].clone();
         let mut still = 0;
         for _ in 0..150 {
@@ -769,7 +783,7 @@ impl Shell {
 
         self.change_settings(|settings| *settings = original.settings);
         if let Some(locator) = original.locator {
-            self.goto(Destination::Locator(locator), false);
+            self.goto(Target::Place(locator), false);
         }
         self.renderer_diagnostics().await;
         checks
@@ -979,7 +993,7 @@ impl Shell {
             _ => None,
         };
         if let Some(view) = view {
-            let result = view.evaluate_javascript_future("JSON.stringify(globalThis.readeroDiagnostics().locator.block === Array.from(window.frames).map(f => f.document.getElementById('linked-passage')?.closest('[data-reader-block]')?.id).find(Boolean))", Some(reflow::WORLD), None).await;
+            let result = view.evaluate_javascript_future("JSON.stringify(globalThis.readeroDiagnostics().locator.block === Array.from(window.frames).map(f => f.document.getElementById('linked-passage')?.closest('[data-reader-block]')?.id).find(Boolean))", Some(crate::desktop::reflow::WORLD), None).await;
             checks["related_link_opens_heading"] =
                 json!(result.is_ok_and(|value| value.to_str() == "true"));
         }
@@ -1006,7 +1020,7 @@ impl Shell {
         self.renderer_diagnostics().await;
         let original = self.record_for_save().expect("ready before reload failure");
         let surface = self.content().visible_child();
-        reflow::fail_next_start();
+        crate::desktop::reflow::fail_next_start();
         self.reload(original.path.clone());
         for _ in 0..100 {
             settle(50).await;
@@ -1056,7 +1070,7 @@ impl Shell {
             if let Anchor::Reflow { fraction, .. } = &mut late.anchor {
                 *fraction = if reload { 0.3456 } else { 0.2345 };
             }
-            reflow::delay_next_start(900);
+            crate::desktop::reflow::delay_next_start(900);
             if reload {
                 self.reload(original.path.clone());
             } else {
@@ -1064,12 +1078,11 @@ impl Shell {
             }
             checks[format!("same_document_candidate_mapped_{reload}")] =
                 json!(self.wait_candidate().await);
-            self.reflow_event(
+            self.surface_event(
                 self.generation(),
-                reflow::Event::Location {
+                Event::Location {
                     locator: late.clone(),
-                    section: 1,
-                    total: 1,
+                    label: "Late".into(),
                 },
             );
             self.wait_ready().await;
@@ -1091,7 +1104,7 @@ impl Shell {
         // The native candidate is mapped but has not emitted Ready. A second
         // source change must survive its successful same-document commitment.
         let old_generation = self.generation();
-        reflow::delay_next_start(900);
+        crate::desktop::reflow::delay_next_start(900);
         self.reload(original.path.clone());
         checks["reload_candidate_is_mapped"] = json!(self.wait_candidate().await);
         let newer = format!("{source}\n\nAn edit made during replacement startup.\n");
@@ -1105,13 +1118,12 @@ impl Shell {
         checks["reload_stops_after_latest_edit"] = json!(self.content().visible_child() == reader);
 
         let current = self.record_for_save().expect("latest revision ready");
-        self.reflow_event(
+        self.surface_event(
             old_generation,
-            reflow::Event::Ready {
+            Event::Ready {
                 title: "Obsolete reader".into(),
-                toc: Vec::new(),
-                locator: None,
-                total: 1,
+                contents: Vec::new(),
+                position: None,
             },
         );
         checks["stale_ready_cannot_replace_reading_state"] =
@@ -1120,21 +1132,22 @@ impl Shell {
                 && r.locator == current.locator
                 && r.revision == current.revision));
 
-        reflow::delay_next_start(900);
+        crate::desktop::reflow::delay_next_start(900);
         self.open(other.clone());
         checks["replacement_candidate_is_mapped"] = json!(self.wait_candidate().await);
         let mut late_locator = current.locator.clone().expect("active reader location");
         if let Anchor::Reflow { fraction, .. } = &mut late_locator.anchor {
             *fraction = 0.4321;
         }
-        self.reflow_event(
+        self.surface_event(
             self.generation(),
-            reflow::Event::Location {
+            Event::Location {
                 locator: late_locator.clone(),
-                section: 1,
-                total: 1,
+                label: "Late".into(),
             },
         );
+        checks["mapped_candidate_retains_active_label"] =
+            json!(self.label("position_label").text() == "Late");
         checks["mapped_candidate_retains_active_location"] =
             json!(self.record_for_save().and_then(|r| r.locator) == Some(late_locator.clone()));
         let bookmarks = self
@@ -1343,7 +1356,7 @@ impl Shell {
                 if let Ok(value) = view
                     .evaluate_javascript_future(
                         "JSON.stringify(globalThis.readeroDiagnostics?.())",
-                        Some(reflow::WORLD),
+                        Some(crate::desktop::reflow::WORLD),
                         None,
                     )
                     .await

@@ -1,7 +1,8 @@
+use super::surface::{Entry, Event, Matches, Resolved, Target};
 use gtk::{gio, glib, prelude::*};
 use readero::{
     document::*,
-    passage::Quotation,
+    passage::{Capture, Quotation},
     resource::{self, Publication},
 };
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::{cell::Cell, rc::Rc};
 use webkit6::{self as webkit, prelude::*};
 
 pub const WORLD: &str = "readero-private-v1";
@@ -31,22 +33,10 @@ pub fn delay_next_start(milliseconds: u64) {
 /// each chapter carries. Publisher styles, pictures and fonts arrive as blobs.
 const POLICY: &str = "default-src 'none'; script-src readero:; style-src 'unsafe-inline' blob: readero:; img-src blob: data: readero:; font-src blob: data: readero:; connect-src readero:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
-#[derive(Clone, Deserialize)]
-pub struct TocItem {
-    pub label: String,
-    pub href: String,
-    #[serde(default)]
-    pub depth: u32,
-}
-#[derive(Clone, Deserialize)]
-pub struct SearchItem {
-    pub label: String,
-    pub locator: Locator,
-}
-/// What the shell asks of the reading surface; `Surface.command` answers.
+/// What the page is asked; `Surface.command` in `surface.js` answers.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub enum Command<'a> {
+enum Command<'a> {
     Next,
     Previous,
     Settings {
@@ -70,12 +60,14 @@ pub enum Command<'a> {
     Escape,
     Dispose,
 }
-/// What the reading surface tells the shell. `Ready` ends opening; `Error`
-/// means that opening failed, and is never sent afterwards.
+
+/// What the page says. `Ready` ends opening; `Error` means that opening
+/// failed, and is never sent afterwards.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub enum Event {
+enum Message {
     Selection {
+        /// The number `readeroCaptureSelection` wants to hear back.
         serial: u64,
         available: bool,
     },
@@ -114,6 +106,114 @@ pub enum Event {
         handled: bool,
     },
 }
+
+#[derive(Deserialize)]
+struct TocItem {
+    label: String,
+    href: String,
+    #[serde(default)]
+    depth: u32,
+}
+
+#[derive(Deserialize)]
+struct SearchItem {
+    label: String,
+    locator: Locator,
+}
+
+/// `search.js` stops at this many matches.
+const MAX_MATCHES: usize = 500;
+
+impl Message {
+    /// What this means to the shell, or nothing.
+    fn event(self) -> Option<Event> {
+        Some(match self {
+            Self::Selection { available, .. } => Event::Selection { available },
+            Self::Ready {
+                title,
+                toc,
+                locator,
+                total,
+            } => Event::Ready {
+                title,
+                contents: toc
+                    .into_iter()
+                    .map(|item| Entry {
+                        label: item.label,
+                        depth: item.depth,
+                        target: Target::Href(item.href),
+                    })
+                    .collect(),
+                position: locator.map(|locator| {
+                    let section = match &locator.anchor {
+                        Anchor::Reflow { section, .. } => section + 1,
+                        Anchor::Pdf { .. } => 1,
+                    };
+                    let label = position_label(&locator, section, total);
+                    (locator, label)
+                }),
+            },
+            Self::Location {
+                locator,
+                section,
+                total,
+            } => Event::Location {
+                label: position_label(&locator, section, total),
+                locator,
+            },
+            Self::Search {
+                query,
+                items,
+                complete,
+            } => Event::Matches(Matches {
+                query,
+                total: (items.len() < MAX_MATCHES).then_some(items.len()),
+                items: items
+                    .into_iter()
+                    .map(|item| Entry {
+                        label: item.label,
+                        depth: 0,
+                        target: Target::Place(item.locator),
+                    })
+                    .collect(),
+                complete,
+            }),
+            Self::Jump { locator } => Event::Jump { from: locator },
+            Self::External { href } => Event::External { href },
+            Self::Related { href } => Event::Related { href },
+            Self::Error { message } => Event::Failed { message },
+            Self::Notice { message } => Event::Notice { message },
+            Self::Escape { handled: true } => return None,
+            Self::Escape { handled: false } => Event::Escape,
+        })
+    }
+}
+
+fn position_label(locator: &Locator, section: usize, total: usize) -> String {
+    if total == 1
+        && let Anchor::Reflow { fraction, .. } = locator.anchor
+    {
+        format!("{:.0}% read", fraction.clamp(0.0, 1.0) * 100.0)
+    } else {
+        format!("Section {section} of {total}")
+    }
+}
+
+/// How the page answers a request to find a passage.
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ResolveReply {
+    Resolved(Box<Found>),
+    Unresolved,
+}
+
+#[derive(Deserialize)]
+struct Found {
+    #[serde(flatten)]
+    capture: Capture,
+    recovered: bool,
+}
+
 #[derive(Serialize)]
 struct Config<'a> {
     revision: &'a str,
@@ -128,6 +228,14 @@ struct Config<'a> {
 pub struct Reflow {
     pub view: webkit::WebView,
     alive: Arc<AtomicBool>,
+    selection: Rc<Selection>,
+}
+
+/// The selection the page reported last.
+#[derive(Default)]
+struct Selection {
+    serial: Cell<u64>,
+    available: Cell<bool>,
 }
 impl Reflow {
     pub fn new(
@@ -202,12 +310,23 @@ impl Reflow {
             });
         });
         let manager = webkit::UserContentManager::new();
+        let selection = Rc::new(Selection::default());
+        let reported = Rc::clone(&selection);
+        let on_event: Rc<dyn Fn(Event)> = Rc::new(on_event);
+        let on_menu = Rc::clone(&on_event);
         manager.connect_script_message_received(Some("readero"), move |_, value| {
             let text = value.to_str();
             if text.len() > 2 * 1024 * 1024 {
                 return;
             }
-            if let Ok(event) = serde_json::from_str(&text) {
+            let Ok(message) = serde_json::from_str::<Message>(&text) else {
+                return;
+            };
+            if let Message::Selection { serial, available } = message {
+                reported.serial.set(serial);
+                reported.available.set(available);
+            }
+            if let Some(event) = message.event() {
                 on_event(event);
             }
         });
@@ -283,20 +402,117 @@ impl Reflow {
             request.deny();
             true
         });
+        let selected = Rc::clone(&selection);
+        view.connect_context_menu(move |_, menu, _| {
+            let save = gio::SimpleAction::new("save-selection", None);
+            save.set_enabled(selected.available.get());
+            let on_event = Rc::clone(&on_menu);
+            save.connect_activate(move |_, _| on_event(Event::Capture));
+            menu.append(&webkit::ContextMenuItem::from_gaction(
+                &save,
+                "Save selected passage",
+                None,
+            ));
+            false
+        });
         view.load_uri("readero://app/reader.html");
-        Self { view, alive }
+        Self {
+            view,
+            alive,
+            selection,
+        }
     }
-    pub fn command(&self, command: Command) {
+
+    pub fn apply(&self, settings: &Settings) {
+        self.command(&Command::Settings { settings });
+    }
+
+    pub fn turn(&self, next: bool) {
+        self.command(if next {
+            &Command::Next
+        } else {
+            &Command::Previous
+        });
+    }
+
+    pub fn goto(&self, target: &Target) {
+        match target {
+            Target::Place(locator) => self.command(&Command::Goto { locator }),
+            Target::Href(href) => self.command(&Command::Href { href }),
+            // This reader lists places and addresses only.
+            Target::Entry(_) | Target::Match(_) => {}
+        }
+    }
+
+    pub fn search(&self, query: &str) {
+        self.command(&Command::Search { query });
+    }
+
+    pub fn escape(&self) {
+        self.command(&Command::Escape);
+    }
+
+    pub fn report(&self) {
+        self.command(&Command::Snapshot);
+    }
+
+    pub fn toggle_caret(&self) -> bool {
+        let Some(settings) = webkit::prelude::WebViewExt::settings(&self.view) else {
+            return false;
+        };
+        let enabled = !settings.enables_caret_browsing();
+        settings.set_enable_caret_browsing(enabled);
+        enabled
+    }
+
+    fn command(&self, command: &Command) {
         let command = serde_json::to_string(&command).expect("serializable command");
         let script = format!("globalThis.readeroCommand?.({command});");
         self.view
             .evaluate_javascript(&script, Some(WORLD), None, gio::Cancellable::NONE, |_| {});
     }
-    pub fn selection_request<T: serde::de::DeserializeOwned + 'static>(
+
+    pub fn capture_selection(&self) -> impl Future<Output = Result<Capture>> + 'static {
+        self.request(
+            "readeroCaptureSelection",
+            serde_json::json!(self.selection.serial.get()),
+        )
+    }
+
+    pub fn resolve_passage(
+        &self,
+        saved: &Quotation,
+    ) -> impl Future<Output = Result<Option<Resolved>>> + 'static {
+        let reply = self.request("readeroResolvePassage", serde_json::json!(saved));
+        async move {
+            Ok(match reply.await? {
+                ResolveReply::Resolved(found) => Some(Resolved {
+                    capture: found.capture,
+                    recovered: found.recovered,
+                    regions: None,
+                }),
+                ResolveReply::Unresolved => None,
+            })
+        }
+    }
+
+    /// The page lets go of its own marks when the reader moves on.
+    pub fn clear_passage(&self) {
+        self.selection.available.set(false);
+    }
+
+    pub fn show_passage(&self, passage: &Capture) {
+        self.command(&Command::Passage {
+            locator: &passage.locator,
+            passage: &passage.quotation,
+        });
+    }
+
+    fn request<T: serde::de::DeserializeOwned + 'static>(
         &self,
         function: &str,
         argument: serde_json::Value,
-    ) -> impl std::future::Future<Output = Result<T>> + 'static {
+    ) -> impl Future<Output = Result<T>> + 'static {
         let script = format!("return JSON.stringify(await globalThis.{function}({argument}));");
         let pending =
             self.view
@@ -312,9 +528,8 @@ impl Reflow {
             Ok(serde_json::from_str(&text)?)
         }
     }
-    pub fn checkpoint(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Option<Locator>>> + 'static {
+
+    pub fn checkpoint(&self) -> impl Future<Output = Result<Option<Locator>>> + 'static {
         let pending = self.view.call_async_javascript_function_future(
             "return JSON.stringify(await globalThis.readeroCheckpoint());",
             None,
@@ -340,7 +555,7 @@ impl Reflow {
         if let Some(manager) = self.view.user_content_manager() {
             manager.unregister_script_message_handler("readero", Some(WORLD));
         }
-        self.command(Command::Dispose);
+        self.command(&Command::Dispose);
         self.view.stop_loading();
     }
 }

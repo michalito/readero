@@ -139,7 +139,7 @@ impl Shell {
                     if let Ok(result) = view
                         .evaluate_javascript_future(
                             "JSON.stringify(globalThis.readeroDiagnostics?.())",
-                            Some(reflow::WORLD),
+                            Some(crate::desktop::reflow::WORLD),
                             None,
                         )
                         .await

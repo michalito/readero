@@ -22,7 +22,7 @@ impl Shell {
                 self.home();
             }
             let reader = self.content().visible_child();
-            reflow::delay_next_start(60_000);
+            crate::desktop::reflow::delay_next_start(60_000);
             self.open(other.clone());
             checks[format!("stalled_candidate_mapped_{cold}")] = json!(self.wait_candidate().await);
             for _ in 0..320 {
@@ -69,7 +69,7 @@ impl Shell {
         // Supersession and Home must dispose their deadline, including when
         // a successful new reader has already replaced the original one.
         for home in [false, true] {
-            reflow::delay_next_start(60_000);
+            crate::desktop::reflow::delay_next_start(60_000);
             self.open(other.clone());
             checks[format!("cancelled_candidate_mapped_{home}")] =
                 json!(self.wait_candidate().await);

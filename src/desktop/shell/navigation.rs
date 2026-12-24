@@ -1,47 +1,33 @@
 use super::*;
 
+/// The lists the sidebar offers, in the order of its menu.
+pub(super) const CONTENTS: u32 = 0;
+pub(super) const BOOKMARKS: u32 = 1;
+pub(super) const SEARCH: u32 = 2;
+
 impl Shell {
+    pub(super) fn sidebar_kind(&self) -> u32 {
+        self.object::<gtk::DropDown>("sidebar_kind").selected()
+    }
+
     pub(super) fn turn(self: &Rc<Self>, next: bool) {
         if !self.prepare_navigation() {
             return;
         }
-        match self.surface.borrow().as_ref() {
-            Some(Surface::Pdf(pdf)) => {
-                if next {
-                    pdf.next()
-                } else {
-                    pdf.previous()
-                }
-            }
-            Some(Surface::Reflow(reflow)) => reflow.command(if next {
-                reflow::Command::Next
-            } else {
-                reflow::Command::Previous
-            }),
-            None => {}
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.turn(next);
         }
     }
 
-    pub(super) fn goto(self: &Rc<Self>, target: Destination, remember: bool) {
+    pub(super) fn goto(self: &Rc<Self>, target: Target, remember: bool) {
         if !self.prepare_navigation() {
             return;
         }
         if remember && let Some(locator) = self.record_for_save().and_then(|r| r.locator) {
             self.push_history(locator);
         }
-        match (self.surface.borrow().as_ref(), target) {
-            (Some(Surface::Pdf(pdf)), Destination::Locator(locator)) => pdf.restore(Some(locator)),
-            (Some(Surface::Pdf(pdf)), Destination::PdfResult(result)) => {
-                pdf.search.autoselect_result(&result)
-            }
-            (Some(Surface::Pdf(pdf)), Destination::PdfLink(link)) => pdf.view.handle_link(&link),
-            (Some(Surface::Reflow(reflow)), Destination::Locator(locator)) => {
-                reflow.command(reflow::Command::Goto { locator: &locator })
-            }
-            (Some(Surface::Reflow(reflow)), Destination::Href(href)) => {
-                reflow.command(reflow::Command::Href { href: &href })
-            }
-            _ => {}
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.goto(&target);
         }
         self.sync_controls();
     }
@@ -51,7 +37,8 @@ impl Shell {
             return;
         }
         self.sidebar().set_reveal_child(true);
-        self.object::<gtk::DropDown>("sidebar_kind").set_selected(2);
+        self.object::<gtk::DropDown>("sidebar_kind")
+            .set_selected(SEARCH);
         self.entry().set_visible(true);
         self.object::<gtk::Box>("search_navigation")
             .set_visible(true);
@@ -67,13 +54,13 @@ impl Shell {
 
     pub(super) fn refresh_sidebar(self: &Rc<Self>) {
         self.clear_navigation();
-        let kind = self.object::<gtk::DropDown>("sidebar_kind").selected();
-        self.entry().set_visible(kind == 2);
+        let kind = self.sidebar_kind();
+        self.entry().set_visible(kind == SEARCH);
         self.object::<gtk::Box>("search_navigation")
-            .set_visible(kind == 2);
+            .set_visible(kind == SEARCH);
         self.label("search_status").set_text("");
         match kind {
-            0 => {
+            CONTENTS => {
                 let toc = self.toc.borrow().clone();
                 if toc.is_empty() {
                     self.label("search_status")
@@ -83,12 +70,12 @@ impl Shell {
                     self.navigation_row(&item.label, item.target, item.depth);
                 }
             }
-            1 => self.show_bookmarks(),
+            BOOKMARKS => self.show_bookmarks(),
             _ => self.search(&self.entry().text()),
         }
     }
 
-    pub(super) fn navigation_row(self: &Rc<Self>, title: &str, target: Destination, depth: u32) {
+    pub(super) fn navigation_row(self: &Rc<Self>, title: &str, target: Target, depth: u32) {
         let label = gtk::Label::builder()
             .label(title)
             .xalign(0.0)
@@ -102,37 +89,35 @@ impl Shell {
             .css_classes(["flat"])
             .build();
         let weak = Rc::downgrade(self);
-        button.connect_clicked(move |_| {
+        button.connect_clicked(move |button| {
             if let Some(s) = weak.upgrade() {
+                // The next match is the one after this.
+                let row = button.parent().and_downcast::<gtk::ListBoxRow>();
+                s.search_index.set(row.map_or(-1, |row| row.index()));
                 s.goto(target.clone(), true);
             }
         });
         self.list().append(&button);
     }
 
-    pub(super) fn search(self: &Rc<Self>, query: &str) {
-        if !self.can_interact() {
-            return;
-        }
+    /// Empties the list for the matches of another query.
+    pub(super) fn announce_search(&self, query: &str) {
         self.search_index.set(-1);
-        let remember = !query.is_empty()
-            && match self.surface.borrow().as_ref() {
-                Some(Surface::Pdf(pdf)) => pdf.search.search_term().is_none_or(|s| s.is_empty()),
-                _ => false,
-            };
-        if remember && let Some(locator) = self.record_for_save().and_then(|r| r.locator) {
-            self.push_history(locator);
-        }
         self.clear_navigation();
         self.label("search_status").set_text(if query.is_empty() {
             "Search the whole document."
         } else {
             "Searching…"
         });
-        match self.surface.borrow().as_ref() {
-            Some(Surface::Pdf(pdf)) => pdf.find(query),
-            Some(Surface::Reflow(reflow)) => reflow.command(reflow::Command::Search { query }),
-            None => {}
+    }
+
+    pub(super) fn search(self: &Rc<Self>, query: &str) {
+        if !self.can_interact() {
+            return;
+        }
+        self.announce_search(query);
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.search(query);
         }
     }
 
@@ -140,7 +125,7 @@ impl Shell {
         if !self.can_interact() {
             return;
         }
-        if self.object::<gtk::DropDown>("sidebar_kind").selected() != 2 {
+        if self.sidebar_kind() != SEARCH {
             return;
         }
         let list = self.list();
@@ -156,7 +141,6 @@ impl Shell {
         } else {
             (self.search_index.get() + if next { 1 } else { -1 }).rem_euclid(count)
         };
-        self.search_index.set(index);
         if let Some(button) = list
             .row_at_index(index)
             .and_then(|row| row.child())
@@ -167,29 +151,42 @@ impl Shell {
         }
     }
 
-    pub(super) fn pdf_search_results(self: &Rc<Self>, count: i32) {
-        if self.object::<gtk::DropDown>("sidebar_kind").selected() != 2 {
+    /// Contents can arrive after the reader has turned to another list.
+    pub(super) fn show_contents(self: &Rc<Self>, contents: Vec<Entry>) {
+        self.toc.replace(contents);
+        if self.sidebar_kind() == CONTENTS {
+            self.refresh_sidebar();
+        }
+    }
+
+    /// Matches can arrive after the reader has asked for something else.
+    pub(super) fn show_matches(self: &Rc<Self>, matches: Matches) {
+        if self.sidebar_kind() != SEARCH
+            || matches.query.is_empty()
+            || self.entry().text() != matches.query
+        {
             return;
         }
         self.clear_navigation();
-        self.label("search_status").set_text(if count == 0 {
-            "No matches. Scanned pages may not contain searchable text."
-        } else {
-            "Search results"
-        });
-        let results = match self.surface.borrow().as_ref() {
-            Some(Surface::Pdf(pdf)) => pdf.search.result_model(),
-            _ => None,
+        let listed = matches.items.len();
+        let count = |count: usize| match count {
+            1 => "1 match".to_owned(),
+            count => format!("{count} matches"),
         };
-        if let Some(results) = results {
-            self.label("search_status")
-                .set_text(&format!("{} matches", results.n_items()));
-            for i in 0..results.n_items().min(500) {
-                if let Some(result) = results.item(i).and_downcast::<papers_view::SearchResult>() {
-                    let title = format!("Page {} · Match {}", result.page() + 1, i + 1);
-                    self.navigation_row(&title, Destination::PdfResult(result), 0);
-                }
+        self.label("search_status").set_text(&match matches.total {
+            _ if !matches.complete => format!("{} · searching…", count(listed)),
+            Some(0) if self.is_pdf() => {
+                "No matches. Scanned pages may not contain searchable text.".into()
             }
+            Some(0) => "No matches.".into(),
+            Some(total) if total > listed => {
+                format!("{}; the first {listed} are listed.", count(total))
+            }
+            Some(total) => count(total),
+            None => format!("The first {} are listed.", count(listed)),
+        });
+        for item in matches.items {
+            self.navigation_row(&item.label, item.target, 0);
         }
     }
 
@@ -218,7 +215,7 @@ impl Shell {
                 match result {
                     Ok(()) => {
                         s.toast("Passage bookmarked");
-                        if s.object::<gtk::DropDown>("sidebar_kind").selected() == 1 {
+                        if s.sidebar_kind() == BOOKMARKS {
                             s.show_bookmarks();
                         }
                     }
@@ -240,9 +237,7 @@ impl Shell {
             let Some(s) = weak.upgrade() else {
                 return;
             };
-            if !s.is_current(generation)
-                || s.object::<gtk::DropDown>("sidebar_kind").selected() != 1
-            {
+            if !s.is_current(generation) || s.sidebar_kind() != BOOKMARKS {
                 return;
             }
             s.clear_navigation();
@@ -264,7 +259,7 @@ impl Shell {
                         let locator = bookmark.locator;
                         open.connect_clicked(move |_| {
                             if let Some(s) = weak.upgrade() {
-                                s.goto(Destination::Locator(locator.clone()), true);
+                                s.goto(Target::Place(locator.clone()), true);
                             }
                         });
                         let reading_state = s.reading_state.clone();

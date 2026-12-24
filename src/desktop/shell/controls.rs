@@ -15,8 +15,8 @@ impl Shell {
                 && gtk::prelude::RootExt::focus(&s.window)
                     .is_some_and(|focus| focus.is_ancestor(sidebar))
             {
-                // Return focus from the hidden sidebar to its toggle. Letting
-                // GTK traverse into Papers can move to its first document page.
+                // Return focus from the hidden sidebar to its toggle, instead
+                // of wherever GTK would find a next widget.
                 s.button("sidebar_button").grab_focus();
             }
         });
@@ -60,16 +60,28 @@ impl Shell {
             }
         });
         let weak = Rc::downgrade(self);
+        self.entry().connect_changed(move |entry| {
+            // These are not the matches of what is in the entry now.
+            if let Some(s) = weak.upgrade()
+                && s.sidebar_kind() == navigation::SEARCH
+            {
+                s.announce_search(&entry.text());
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.entry().connect_search_changed(move |entry| {
-            if let Some(s) = weak.upgrade() {
+            // The entry waits for a pause in typing, and the reader may have
+            // turned to another list meanwhile.
+            if let Some(s) = weak.upgrade()
+                && s.sidebar_kind() == navigation::SEARCH
+            {
                 s.search(&entry.text());
             }
         });
         let weak = Rc::downgrade(self);
         self.entry().connect_stop_search(move |_| {
             if let Some(s) = weak.upgrade() {
-                s.sidebar().set_reveal_child(false);
-                s.search("");
+                s.close_sidebar();
             }
         });
         self.appearance();
@@ -130,10 +142,15 @@ impl Shell {
             self.sidebar().set_reveal_child(false);
         }
         self.object::<gtk::MenuButton>("page_button")
-            .set_visible(matches!(
-                self.surface.borrow().as_ref(),
-                Some(Surface::Pdf(_))
-            ));
+            .set_visible(reading && self.is_pdf());
+    }
+
+    /// PDF alone has numbered pages, and pictures of text without the text.
+    pub(super) fn is_pdf(&self) -> bool {
+        self.current
+            .borrow()
+            .as_ref()
+            .is_some_and(|record| record.format == Format::Pdf)
     }
 
     pub(super) fn sync_controls(&self) {
@@ -168,12 +185,8 @@ impl Shell {
             record.settings.normalize();
             record.settings.clone()
         };
-        match self.surface.borrow().as_ref() {
-            Some(Surface::Pdf(pdf)) => pdf.settings(&settings),
-            Some(Surface::Reflow(reflow)) => reflow.command(reflow::Command::Settings {
-                settings: &settings,
-            }),
-            None => {}
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.apply(&settings);
         }
         self.sync_controls();
         self.schedule_save();
@@ -191,20 +204,9 @@ impl Shell {
         if focus {
             if !gtk::prelude::RootExt::focus(&self.window)
                 .is_some_and(|widget| widget.is_ancestor(&self.content()))
+                && let Some(surface) = self.surface.borrow().as_ref()
             {
-                match self.surface.borrow().as_ref() {
-                    Some(Surface::Pdf(pdf)) => {
-                        // Direct focus keeps the current page; Papers' Tab
-                        // traversal instead starts at the document boundary.
-                        pdf.view
-                            .set_caret_cursor_position(pdf.model.page() as u32, 0);
-                        pdf.view.grab_focus();
-                    }
-                    Some(Surface::Reflow(reader)) => {
-                        reader.view.grab_focus();
-                    }
-                    None => {}
-                }
+                surface.focus();
             }
             self.sidebar_before_focus
                 .set(self.sidebar().reveals_child());
@@ -225,11 +227,13 @@ impl Shell {
         if !self.can_interact() {
             return;
         }
-        if self.is_ready()
-            && let Some(Surface::Reflow(reflow)) = self.surface.borrow().as_ref()
-        {
-            reflow.command(reflow::Command::Escape);
-        } else {
+        let offered = self.is_ready()
+            && self
+                .surface
+                .borrow()
+                .as_ref()
+                .is_some_and(|surface| surface.escape());
+        if !offered {
             self.escape_chrome();
         }
     }
@@ -238,8 +242,17 @@ impl Shell {
         if self.focus.get() {
             self.toggle_focus();
         } else {
-            self.sidebar().set_reveal_child(false);
+            self.close_sidebar();
         }
+    }
+
+    /// Escape also ends a search. Its matches go, and so do its words.
+    fn close_sidebar(self: &Rc<Self>) {
+        if self.sidebar().reveals_child() && self.sidebar_kind() == navigation::SEARCH {
+            self.entry().set_text("");
+            self.refresh_sidebar();
+        }
+        self.sidebar().set_reveal_child(false);
     }
 
     pub(super) fn appearance(self: &Rc<Self>) {
@@ -263,20 +276,24 @@ impl Shell {
         }
         pdf_options.append(&fits);
         let zoom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        for (label, delta) in [("−", -0.15), ("+", 0.15)] {
+        for (label, closer) in [("−", false), ("+", true)] {
             let button = gtk::Button::with_label(label);
             button.set_hexpand(true);
-            button.set_tooltip_text(Some(if delta > 0.0 { "Zoom in" } else { "Zoom out" }));
+            button.set_tooltip_text(Some(if closer { "Zoom in" } else { "Zoom out" }));
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 if let Some(s) = weak.upgrade() {
-                    let scale = match s.surface.borrow().as_ref() {
-                        Some(Surface::Pdf(pdf)) => pdf.model.scale(),
-                        _ => 1.0,
+                    let scale = s
+                        .surface
+                        .borrow()
+                        .as_ref()
+                        .and_then(|surface| surface.zoomed(closer));
+                    let Some(scale) = scale else {
+                        return;
                     };
                     s.change_settings(|settings| {
                         settings.pdf_sizing = "custom".into();
-                        settings.pdf_scale = scale + delta;
+                        settings.pdf_scale = scale;
                     });
                 }
             });
@@ -396,24 +413,38 @@ impl Shell {
             .placeholder_text("Page number or label")
             .width_chars(18)
             .build();
+        let unknown = text("This document has no such page.", "caption");
+        unknown.set_visible(false);
+        entry.connect_changed({
+            let unknown = unknown.clone();
+            move |entry| {
+                entry.remove_css_class("error");
+                unknown.set_visible(false);
+            }
+        });
         let weak = Rc::downgrade(self);
         let close = popover.clone();
-        entry.connect_activate(move |entry| {
-            if let Some(s) = weak.upgrade() {
-                if !s.prepare_navigation() {
-                    return;
+        entry.connect_activate({
+            let unknown = unknown.clone();
+            move |entry| {
+                if let Some(s) = weak.upgrade() {
+                    let target = s
+                        .surface
+                        .borrow()
+                        .as_ref()
+                        .and_then(|surface| surface.page_named(&entry.text()));
+                    let Some(target) = target else {
+                        entry.add_css_class("error");
+                        unknown.set_visible(true);
+                        return;
+                    };
+                    s.goto(target, true);
                 }
-                if let Some(locator) = s.record_for_save().and_then(|r| r.locator) {
-                    s.push_history(locator);
-                }
-                if let Some(Surface::Pdf(pdf)) = s.surface.borrow().as_ref() {
-                    pdf.goto_page(&entry.text());
-                }
-                s.sync_controls();
+                close.popdown();
             }
-            close.popdown();
         });
         column.append(&entry);
+        column.append(&unknown);
         popover.set_child(Some(&column));
         self.object::<gtk::MenuButton>("page_button")
             .set_popover(Some(&popover));
@@ -560,30 +591,12 @@ impl Shell {
                     true
                 }
                 gdk::Key::F7 if s.can_interact() => {
-                    match s.surface.borrow().as_ref() {
-                        Some(Surface::Pdf(pdf)) => {
-                            let enabled = !pdf.view.is_caret_navigation_enabled();
-                            pdf.view.set_caret_navigation_enabled(enabled);
-                            s.toast(if enabled {
-                                "Keyboard text selection enabled; Shift+arrows selects text"
-                            } else {
-                                "Keyboard text selection disabled"
-                            });
-                        }
-                        Some(Surface::Reflow(reader)) => {
-                            if let Some(settings) =
-                                webkit6::prelude::WebViewExt::settings(&reader.view)
-                            {
-                                let enabled = !settings.enables_caret_browsing();
-                                settings.set_enable_caret_browsing(enabled);
-                                s.toast(if enabled {
-                                    "Keyboard text selection enabled; Shift+arrows selects text"
-                                } else {
-                                    "Keyboard text selection disabled"
-                                });
-                            }
-                        }
-                        None => {}
+                    if let Some(surface) = s.surface.borrow().as_ref() {
+                        s.toast(if surface.toggle_caret() {
+                            "Keyboard text selection enabled; Shift+arrows selects text"
+                        } else {
+                            "Keyboard text selection disabled"
+                        });
                     }
                     true
                 }

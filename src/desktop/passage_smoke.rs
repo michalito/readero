@@ -11,7 +11,7 @@ impl Shell {
         };
         if let Some(view) = view {
             return view
-                .evaluate_javascript_future(script, Some(reflow::WORLD), None)
+                .evaluate_javascript_future(script, Some(crate::desktop::reflow::WORLD), None)
                 .await
                 .ok()
                 .and_then(|v| serde_json::from_str(&v.to_str()).ok())
@@ -23,8 +23,23 @@ impl Shell {
     pub(super) async fn select_source_fixture(&self) -> String {
         let selected = match self.surface.borrow().as_ref() {
             Some(Surface::Pdf(pdf)) => {
-                pdf.view.select_all();
-                Some(pdf.view.selected_text().unwrap_or_default().to_string())
+                pdf.view().select_all();
+                // Papers' own text of a selection runs one page's last word
+                // into the next page's first.
+                let document = pdf.model().document().expect("open PDF");
+                let selector = document
+                    .dynamic_cast_ref::<papers_document::Selection>()
+                    .expect("selectable PDF");
+                let pages: Vec<_> = pdf
+                    .view()
+                    .selections()
+                    .iter()
+                    .filter_map(|selection| {
+                        let page = document.page(selection.page())?;
+                        selector.selected_text(&page, selection.style(), &mut selection.rect())
+                    })
+                    .collect();
+                Some(pages.join("\n"))
             }
             _ => None,
         };
@@ -478,9 +493,9 @@ impl Shell {
             });
             self.follow_saved_passage(&saved.id);
             settle(800).await;
-            pdf.next();
+            pdf.turn(true);
             settle(350).await;
-            pdf.view.select_all();
+            pdf.view().select_all();
             settle(100).await;
             let (serial, available, sensitive, _) = self.notebook.capture_probe();
             checks["pdf_saved_follow_fixture_has_different_source_selection"] =
@@ -492,27 +507,27 @@ impl Shell {
                 json!(new_serial > serial && !available && !sensitive);
             checks["pdf_saved_follow_preserves_verified_highlight"] =
                 json!(self.passage_is_highlighted().await);
-            let initial_page = pdf.model.page();
-            pdf.next();
-            let turned_page = pdf.model.page();
+            let initial_page = pdf.model().page();
+            pdf.turn(true);
+            let turned_page = pdf.model().page();
             checks["pdf_immediate_save_keeps_announced_page"] = json!(
                 turned_page != initial_page
                     && matches!(self.record_for_save().and_then(|r| r.locator),
                         Some(Locator { anchor: Anchor::Pdf { page, .. }, .. }) if page == turned_page)
             );
             self.bookmark();
-            pdf.next();
-            let latest_page = pdf.model.page();
+            pdf.turn(true);
+            let latest_page = pdf.model().page();
             self.change_settings(|settings| settings.pdf_sizing = "width".into());
             checks["pdf_immediate_settings_keeps_latest_page"] = json!(
                 latest_page != turned_page
-                    && matches!(pdf.stable_location(),
+                    && matches!(Some(pdf.location()),
                         Some(Locator { anchor: Anchor::Pdf { page, .. }, .. }) if page == latest_page)
             );
             settle(500).await;
             checks["pdf_deferred_samples_do_not_restore_previous_page"] = json!(
-                pdf.model.page() == latest_page
-                    && matches!(pdf.stable_location(),
+                pdf.model().page() == latest_page
+                    && matches!(Some(pdf.location()),
                         Some(Locator { anchor: Anchor::Pdf { page, .. }, .. }) if page == latest_page)
             );
             let document_id = self.current.borrow().as_ref().unwrap().id.clone();
@@ -529,19 +544,19 @@ impl Shell {
             }
             self.follow_saved_passage(&saved.id);
             settle(800).await;
-            pdf.view.select_all();
+            pdf.view().select_all();
             settle(100).await;
-            let position = (pdf.model.page(), pdf.scroll.vadjustment().value());
+            let position = (pdf.model().page(), pdf.scroll().vadjustment().value());
             let (serial, available, sensitive, _) = self.notebook.capture_probe();
             checks["pdf_keyboard_fixture_has_selection"] =
-                json!(pdf.view.has_selection() && available && sensitive);
+                json!(pdf.view().has_selection() && available && sensitive);
             // This is the Papers action used by PageDown/PageUp. It does not
             // emit a wheel event or necessarily change the native selection.
-            pdf.view
+            pdf.view()
                 .emit_scroll(gtk::ScrollType::PageForward, gtk::Orientation::Vertical);
             settle(400).await;
             checks["pdf_keyboard_action_moves_reader"] =
-                json!((pdf.model.page(), pdf.scroll.vadjustment().value()) != position);
+                json!((pdf.model().page(), pdf.scroll().vadjustment().value()) != position);
             let (new_serial, available, sensitive, _) = self.notebook.capture_probe();
             checks["pdf_keyboard_navigation_invalidates_selection"] =
                 json!(new_serial > serial && !available && !sensitive);
@@ -553,17 +568,17 @@ impl Shell {
             settle(800).await;
             checks["pdf_programmatic_passage_restore_keeps_highlight"] =
                 json!(pdf.passage_highlighted());
-            pdf.view
+            pdf.view()
                 .emit_scroll(gtk::ScrollType::PageForward, gtk::Orientation::Vertical);
             settle(250).await;
             checks["pdf_keyboard_navigation_clears_highlight"] = json!(!pdf.passage_highlighted());
-            pdf.view
+            pdf.view()
                 .emit_scroll(gtk::ScrollType::PageBackward, gtk::Orientation::Vertical);
             settle(250).await;
             checks["pdf_keyboard_return_does_not_restore_old_highlight"] =
                 json!(!pdf.passage_highlighted());
             self.follow_saved_passage(&saved.id);
-            pdf.view
+            pdf.view()
                 .emit_scroll(gtk::ScrollType::PageForward, gtk::Orientation::Vertical);
             settle(800).await;
             checks["pdf_keyboard_navigation_cancels_pending_passage"] =
@@ -575,16 +590,16 @@ impl Shell {
             });
             settle(500).await;
             for (axis, adjustment) in [
-                ("vertical", pdf.scroll.vadjustment()),
-                ("horizontal", pdf.scroll.hadjustment()),
+                ("vertical", pdf.scroll().vadjustment()),
+                ("horizontal", pdf.scroll().hadjustment()),
             ] {
                 self.follow_saved_passage(&saved.id);
                 settle(800).await;
-                pdf.view.select_all();
+                pdf.view().select_all();
                 settle(100).await;
                 let (serial, available, sensitive, _) = self.notebook.capture_probe();
                 checks[format!("pdf_{axis}_scrollbar_fixture_has_selection")] =
-                    json!(pdf.view.has_selection() && available && sensitive);
+                    json!(pdf.view().has_selection() && available && sensitive);
                 let move_adjustment = || {
                     let before = adjustment.value();
                     let maximum = adjustment.upper() - adjustment.page_size();
@@ -618,7 +633,7 @@ impl Shell {
                 settle(800).await;
                 checks[format!("pdf_{axis}_scrollbar_cancels_pending_passage")] =
                     json!(!pdf.passage_highlighted());
-                pdf.view.select_all();
+                pdf.view().select_all();
                 settle(100).await;
                 checks[format!("pdf_{axis}_scrollbar_new_selection_is_available")] =
                     json!(self.notebook.capture_probe().1 && self.notebook.capture_probe().2);
@@ -1027,7 +1042,7 @@ impl Shell {
             self.save_selected_passage();
             settle(350).await;
             checks["pdf_rotate_upright_action_enables_selection"] = json!(
-                matches!(self.surface.borrow().as_ref(), Some(Surface::Pdf(pdf)) if pdf.model.rotation() == 0)
+                matches!(self.surface.borrow().as_ref(), Some(Surface::Pdf(pdf)) if pdf.model().rotation() == 0)
             );
             self.change_settings(|s| *s = settings);
             settle(300).await;

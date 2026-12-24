@@ -166,7 +166,9 @@ case folding, punctuation removal, or arbitrary fuzzy match establishes an exact
 connection. The W3C quote-selector model's exact/prefix/suffix distinction is a
 useful precedent, not a requirement to implement a general annotation platform.
 
-For **PDF**, use Papers' selected text plus per-page selection descriptors. Copy
+For **PDF**, use the text Papers selects on each page, with a line break between
+pages that do not end in white space, plus per-page selection descriptors. Papers'
+text of a whole selection is normalized and cannot be verified page by page. Copy
 page IDs, selection style, and endpoints in unrotated document coordinates.
 Derive line regions through the existing selection implementation when showing
 the passage. Do not store screen pixels or a single bounding box around several

@@ -162,6 +162,10 @@ The smoke checks include exact bookmark recovery after edits, delayed images, wi
 
 For the protected-PDF flow, install the test-only Python `pypdf` dependency, then run `python3 tests/fixtures/protect.py /tmp/readero-build/fixtures/reading.pdf /tmp/readero-build/fixtures/protected.pdf` and pass `--protected-fixture` with that file.
 
+Add `--pdf-only` with the generated `structured.pdf` for the PDF reader: places
+through resizing, turning and slow starts, links, contents, search and passages,
+read from the rendered window.
+
 Add `--notebook-only` for the focused notebook flow, including a second process
 that verifies saved text, selection, and passage references after restart.
 Use `--passages-only` for real source-selection capture, section connections,
@@ -206,8 +210,9 @@ at 100%, 125%, 150%, and 200%, checking the actual GDK backend and surface scale
 It never changes the current desktop's display settings. GNOME Shell and Python
 GI are required; repeat `--file` to cover multiple formats. The fixture generator
 also creates an EPUB 2/NCX book, an irregular EPUB (short front matter, a missing
-chapter, unusual names and viewport-sized publisher styles), a 1,200-page PDF, and
-an 80-page image-only PDF.
+chapter, unusual names and viewport-sized publisher styles), a structured PDF (page
+labels, several page sizes, an outline, links, separately written accents), a
+1,200-page PDF, and an 80-page image-only PDF.
 
 Add `--orca` to the accessibility command to run real Orca announcement and
 keyboard checks. It requires Orca, Speech Dispatcher, and Python Xlib, and uses
