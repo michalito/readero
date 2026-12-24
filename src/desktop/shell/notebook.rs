@@ -412,14 +412,6 @@ impl Shell {
         area.add_breakpoint(narrow);
         let weak = Rc::downgrade(self);
         area.connect_current_breakpoint_notify(move |_| {
-            if let Some(s) = weak.upgrade()
-                && let Some(Surface::Pdf(pdf)) = s.surface.borrow().as_ref()
-                && !pdf.is_restoring()
-            {
-                // Protect the passage before BreakpointBin's next frame
-                // restores focus through Papers' document-start traversal.
-                pdf.restore(pdf.stable_location());
-            }
             let weak = std::rc::Weak::clone(&weak);
             glib::idle_add_local_once(move || {
                 if let Some(s) = weak.upgrade() {
@@ -825,7 +817,7 @@ impl Shell {
     }
 
     pub(super) fn notebook_location(&self) {
-        let rotated = matches!(self.surface.borrow().as_ref(), Some(Surface::Pdf(pdf)) if pdf.model.rotation() != 0);
+        let rotated = self.page_is_turned();
         let label = if rotated {
             "Rotate upright to select"
         } else if self.notebook.pending_relink.borrow().is_some() {

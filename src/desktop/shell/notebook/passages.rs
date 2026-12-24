@@ -1,6 +1,5 @@
 use super::*;
 use readero::passage::Capture;
-use webkit6::prelude::*;
 
 /// Failed observations belong to an exact target in the current source session.
 /// Keep at most the shared history's 100 actions worth of observations; successful
@@ -40,21 +39,6 @@ impl Failures {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct Resolved {
-    #[serde(flatten)]
-    capture: Capture,
-    recovered: bool,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum ResolveReply {
-    Resolved(Box<Resolved>),
-    Unresolved,
-}
-
-#[derive(Clone)]
 struct CaptureRequest {
     generation: u64,
     selection: u64,
@@ -87,8 +71,8 @@ impl Shell {
         self.notebook
             .selection_serial
             .set(self.notebook.selection_serial.get() + 1);
-        if let Some(Surface::Pdf(pdf)) = self.surface.borrow().as_ref() {
-            pdf.clear_passage();
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.clear_passage();
         }
         self.notebook_location();
     }
@@ -103,156 +87,38 @@ impl Shell {
             })
     }
 
-    pub(in crate::desktop::shell) fn source_selection(&self, serial: u64, available: bool) {
+    pub(in crate::desktop::shell) fn source_selection(&self, available: bool) {
         self.notebook
             .passage_request
             .set(self.notebook.passage_request.get() + 1);
-        self.notebook.selection_serial.set(serial);
+        self.notebook
+            .selection_serial
+            .set(self.notebook.selection_serial.get() + 1);
         self.notebook.selection_available.set(available);
         self.notebook_location();
     }
 
-    pub(in crate::desktop::shell) fn wire_pdf_passages(
-        self: &Rc<Self>,
-        pdf: &Rc<Pdf>,
-        generation: u64,
-    ) {
-        let weak = Rc::downgrade(self);
-        pdf.view.connect_selection_changed(move |view| {
-            if let Some(s) = weak.upgrade()
-                && s.is_current(generation)
-            {
-                s.source_selection(s.notebook.selection_serial.get() + 1, view.has_selection());
-            }
-        });
-        // Papers' PageDown/PageUp actions can retain the old native selection
-        // and do not emit wheel events. Invalidate before the default scroll
-        // handler, while leaving programmatic passage restoration untouched.
-        let weak = Rc::downgrade(self);
-        pdf.view.connect_scroll(move |_, _, _| {
-            if let Some(s) = weak.upgrade()
-                && s.is_current(generation)
-            {
-                s.cancel_passage_navigation();
-            }
-            false
-        });
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
-        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        scroll.connect_scroll(move |_, _, _| {
-            if let Some(s) = weak.upgrade()
-                && s.is_current(generation)
-            {
-                s.cancel_passage_navigation();
-            }
-            glib::Propagation::Proceed
-        });
-        pdf.view.add_controller(scroll);
-        // Scrollbar changes bypass the view's wheel/key controllers. Ignore
-        // restore adjustments so a verified passage retains its indication.
-        for adjustment in [pdf.scroll.vadjustment(), pdf.scroll.hadjustment()] {
-            let weak = Rc::downgrade(self);
-            let weak_pdf = Rc::downgrade(pdf);
-            adjustment.connect_value_changed(move |_| {
-                if let (Some(s), Some(pdf)) = (weak.upgrade(), weak_pdf.upgrade())
-                    && s.is_current(generation)
-                    && !pdf.is_restoring()
-                {
-                    s.cancel_passage_navigation();
-                }
-            });
-        }
-        let weak = Rc::downgrade(self);
-        let weak_pdf = Rc::downgrade(pdf);
-        pdf.view.connect_local("popup", false, move |values| {
-            if let (Some(s), Some(pdf)) = (weak.upgrade(), weak_pdf.upgrade())
-                && s.is_current(generation)
-            {
-                let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                let rotated = pdf.model.rotation() != 0;
-                let save = gtk::Button::with_label(if rotated {
-                    "Rotate upright to select"
-                } else {
-                    "Save selected passage"
-                });
-                save.set_sensitive(
-                    rotated || (pdf.view.has_selection() && s.notebook.selection_available.get()),
-                );
-                let popover = gtk::Popover::builder().child(&column).build();
-                let weak_popover = popover.downgrade();
-                let weak = Rc::downgrade(&s);
-                save.connect_clicked(move |_| {
-                    if let Some(s) = weak.upgrade() {
-                        s.save_selected_passage();
-                    }
-                    if let Some(p) = weak_popover.upgrade() {
-                        p.popdown();
-                    }
-                });
-                column.append(&save);
-                let copy = gtk::Button::with_label("Copy selected text");
-                copy.set_sensitive(pdf.view.has_selection());
-                let weak_pdf = Rc::downgrade(&pdf);
-                let weak_popover = popover.downgrade();
-                copy.connect_clicked(move |_| {
-                    if let Some(pdf) = weak_pdf.upgrade() {
-                        pdf.view.copy();
-                    }
-                    if let Some(p) = weak_popover.upgrade() {
-                        p.popdown();
-                    }
-                });
-                column.append(&copy);
-                popover.set_parent(&pdf.view);
-                let x = values
-                    .get(2)
-                    .and_then(|v| v.get::<f64>().ok())
-                    .unwrap_or(24.0);
-                let y = values
-                    .get(3)
-                    .and_then(|v| v.get::<f64>().ok())
-                    .unwrap_or(24.0);
-                popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-                popover.connect_closed(|p| p.unparent());
-                popover.popup();
-            }
-            None
-        });
+    /// Whether the page is turned, so that no text can be selected on it.
+    pub(in crate::desktop::shell) fn page_is_turned(&self) -> bool {
+        self.surface
+            .borrow()
+            .as_ref()
+            .is_some_and(|surface| !surface.is_upright())
     }
 
-    pub(in crate::desktop::shell) fn wire_reflow_passages(self: &Rc<Self>) {
-        let surface = self.surface.borrow();
-        let Some(Surface::Reflow(reader)) = surface.as_ref() else {
-            return;
-        };
-        let weak = Rc::downgrade(self);
-        reader.view.connect_context_menu(move |_, menu, _| {
-            if let Some(s) = weak.upgrade() {
-                let action = gio::SimpleAction::new("save-selection", None);
-                action.set_enabled(s.notebook.selection_available.get());
-                let weak = Rc::downgrade(&s);
-                action.connect_activate(move |_, _| {
-                    if let Some(s) = weak.upgrade() {
-                        s.save_selected_passage();
-                    }
-                });
-                menu.append(&webkit6::ContextMenuItem::from_gaction(
-                    &action,
-                    "Save selected passage",
-                    None,
-                ));
-            }
-            false
-        });
+    fn revision(&self) -> String {
+        self.current
+            .borrow()
+            .as_ref()
+            .map(|record| record.revision.clone())
+            .unwrap_or_default()
     }
 
     pub(in crate::desktop::shell) fn save_selected_passage(self: &Rc<Self>) {
         if !self.can_interact() || self.notebook.capture_pending.get() {
             return;
         }
-        let rotated = matches!(self.surface.borrow().as_ref(), Some(Surface::Pdf(pdf)) if pdf.model.rotation() != 0);
-        if rotated {
+        if self.page_is_turned() {
             self.change_settings(|s| s.rotation = 0);
             self.toast("PDF upright. Select text, then save the passage.");
             return;
@@ -274,43 +140,19 @@ impl Shell {
             navigation: self.notebook.passage_request.get(),
             relink: self.notebook.pending_relink.borrow().clone(),
         };
-        let revision = self
-            .current
-            .borrow()
-            .as_ref()
-            .map(|r| r.revision.clone())
-            .unwrap_or_default();
-        let pending = match self.surface.borrow().as_ref() {
-            Some(Surface::Pdf(pdf)) => {
-                let result = pdf.capture_selection(&revision);
-                glib::MainContext::default().spawn_local({
-                    let weak = Rc::downgrade(self);
-                    let request = request.clone();
-                    async move {
-                        if let Some(s) = weak.upgrade() {
-                            s.finish_capture(request, result);
-                        }
-                    }
-                });
-                None
-            }
-            Some(Surface::Reflow(reader)) => Some(reader.selection_request::<Capture>(
-                "readeroCaptureSelection",
-                serde_json::json!(request.selection),
-            )),
+        let answer = match self.surface.borrow().as_ref() {
+            Some(surface) => surface.capture(&self.revision()),
             None => return,
         };
         self.notebook.capture_pending.set(true);
         self.notebook_location();
-        if let Some(pending) = pending {
-            let weak = Rc::downgrade(self);
-            glib::MainContext::default().spawn_local(async move {
-                let result = pending.await;
-                if let Some(s) = weak.upgrade() {
-                    s.finish_capture(request, result);
-                }
-            });
-        }
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let result = answer.await;
+            if let Some(s) = weak.upgrade() {
+                s.finish_capture(request, result);
+            }
+        });
     }
 
     fn finish_capture(
@@ -635,99 +477,49 @@ impl Shell {
             return;
         };
         let Some(passage) = saved.quotation.clone() else {
-            self.goto(Destination::Locator(saved.locator), true);
+            self.goto(Target::Place(saved.locator), true);
             return;
         };
         self.cancel_passage_navigation();
         let generation = self.generation();
         let request = self.notebook.passage_request.get() + 1;
         self.notebook.passage_request.set(request);
-        let pending = match self.surface.borrow().as_ref() {
-            Some(Surface::Pdf(pdf)) => {
-                let revision = self
-                    .current
-                    .borrow()
-                    .as_ref()
-                    .map(|r| r.revision.clone())
-                    .unwrap_or_default();
-                let result = pdf.resolve_passage(&passage, &revision);
-                let pdf = Rc::clone(pdf);
-                let weak = Rc::downgrade(self);
-                glib::idle_add_local_once(move || {
-                    let Some(s) = weak.upgrade() else {
-                        return;
-                    };
-                    if !s.passage_request_current(generation, request, &saved) {
-                        return;
-                    }
-                    match result {
-                        Ok(resolved) => {
-                            let recovered = resolved.recovered;
-                            if !s.accept_resolved_passage(&saved, &resolved.capture, recovered) {
-                                return;
-                            }
-                            if let Some(current) = s.record_for_save().and_then(|r| r.locator) {
-                                s.push_history(current);
-                            }
-                            pdf.show_passage(resolved);
-                            s.sync_controls();
-                            if recovered {
-                                s.toast("Passage recovered from its quotation");
-                            }
-                        }
-                        Err(_) => s.passage_needs_relink(saved),
-                    }
-                });
-                return;
-            }
-            Some(Surface::Reflow(reader)) => reader.selection_request::<ResolveReply>(
-                "readeroResolvePassage",
-                serde_json::json!(passage),
-            ),
+        let answer = match self.surface.borrow().as_ref() {
+            Some(surface) => surface.resolve(&passage, &self.revision()),
             None => return,
         };
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let result = pending.await;
+            let result = answer.await;
             let Some(s) = weak.upgrade() else {
                 return;
             };
             if !s.passage_request_current(generation, request, &saved) {
                 return;
             }
-            match result {
-                Ok(ResolveReply::Resolved(resolved))
-                    if resolved
-                        .capture
-                        .quotation
-                        .validate(&resolved.capture.locator)
-                        .is_ok() =>
-                {
-                    if !s.accept_resolved_passage(&saved, &resolved.capture, resolved.recovered) {
-                        return;
-                    }
-                    if let Some(current) = s.record_for_save().and_then(|r| r.locator) {
-                        s.push_history(current);
-                    }
-                    if let Some(Surface::Reflow(reader)) = s.surface.borrow().as_ref() {
-                        reader.command(reflow::Command::Passage {
-                            locator: &resolved.capture.locator,
-                            passage: &resolved.capture.quotation,
-                        });
-                    }
-                    s.sync_controls();
-                    if resolved.recovered {
-                        s.toast("Passage recovered from its quotation and context");
-                    }
-                }
-                Ok(ResolveReply::Unresolved) => s.passage_needs_relink(saved),
-                Ok(ResolveReply::Resolved(_)) => s.action_error(
-                    "Could not open this passage. Please try again.",
-                    &Error::Invalid("The reader returned an invalid passage result.".into()),
-                ),
+            let resolved = match result {
+                Ok(Some(resolved)) => resolved,
+                Ok(None) => return s.passage_needs_relink(saved),
                 Err(error) => {
-                    s.action_error("Could not open this passage. Please try again.", &error)
+                    return s
+                        .action_error("Could not open this passage. Please try again.", &error);
                 }
+            };
+            let recovered = resolved.recovered;
+            if !s.accept_resolved_passage(&saved, &resolved.capture, recovered) {
+                return;
+            }
+            // Before the passage is shown: remembering a place also lets go of
+            // whatever is pointed out.
+            if let Some(current) = s.record_for_save().and_then(|r| r.locator) {
+                s.push_history(current);
+            }
+            if let Some(surface) = s.surface.borrow().as_ref() {
+                surface.show(resolved);
+            }
+            s.sync_controls();
+            if recovered {
+                s.toast("Passage recovered from its quotation");
             }
         });
     }
@@ -792,7 +584,7 @@ impl Shell {
                 && s.is_current(generation)
             {
                 if response == "location" {
-                    s.goto(Destination::Locator(saved.locator.clone()), true);
+                    s.goto(Target::Place(saved.locator.clone()), true);
                     s.toast("Last known location; the saved words are not verified");
                 }
                 if response == "relink"

@@ -136,3 +136,80 @@ for name, count, raster in [('large.pdf', 1200, False), ('scanned.pdf', 80, True
         output.show_page()
     surface.finish()
 print('Created 1,200-page text and 80-page scanned PDF stress fixtures')
+
+# Cairo cannot write these, so the PDF is assembled by hand: page labels that
+# differ from page numbers, pages of several sizes, an outline, links of every
+# kind Readero follows, and text whose accents are separate characters. Every
+# page has a square in a color of its own around the point 200, 300 from its top
+# left corner, so that a check can see where a page is instead of asking Papers.
+def structured_pdf(path):
+    sizes = [(595, 842), (842, 595), (420, 640), (1000, 720)] * 2
+    objects = []
+
+    def add(body):
+        objects.append(body if isinstance(body, bytes) else body.encode())
+        return len(objects)
+
+    catalog, tree = add(b''), add(b'')
+    # Code X stands for e followed by a combining acute accent.
+    unicode_map = b"""/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CMapName /Readero def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange
+1 beginbfrange <20> <57> <0020> endbfrange 1 beginbfchar <58> <00650301> endbfchar
+1 beginbfrange <59> <7E> <0059> endbfrange endcmap end end"""
+    stream = add(b'<< /Length %d >> stream\n' % len(unicode_map) + unicode_map + b'\nendstream')
+    font = add(f'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {stream} 0 R >>')
+    first = len(objects) + 1
+    pages = [first + n * 2 for n in range(len(sizes))]
+    links = [
+        ('dest', f'/Dest [{pages[4]} 0 R /XYZ 0 500 null]'),
+        ('uri', '/A << /S /URI /URI (https://example.com/) >>'),
+        ('next', '/A << /S /Named /N /NextPage >>'),
+        ('last', '/A << /S /Named /N /LastPage >>'),
+    ]
+    for n, (width, height) in enumerate(sizes):
+        lines = [f'Structured reading page {n + 1}'] + [
+            f'Line {n + 1}.{i + 1}: Keep the same point in view.' for i in range((height - 200) // 22)]
+        if n == 0:
+            lines[1:5] = ['Go to the fifth page', 'Visit the website', 'Next page', 'Last page']
+        if n == 2:
+            lines[3] = 'The cafX is rXsumX.'
+        if n == 5:
+            lines[4] = 'A cartography of quiet reading.'
+        if n == 6:
+            # Words that occur twice, the second time cut off by the page's end.
+            lines[1:4] = ['A target and other material', 'Reading with care-', 'ful attention']
+            lines[-1] = 'A target'
+        text = 'BT /F 12 Tf 22 TL 40 %d Td ' % (height - 75) + ' '.join(f'({line}) Tj T*' for line in lines) + ' ET'
+        text += f' {200 / 255} {(20 * n + 20) / 255} {60 / 255} rg 195 {height - 305} 10 10 re f'
+        annotations = ''
+        if n == 0:
+            annotations = '/Annots [' + ' '.join(
+                f'<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [38 {height - 102 - i * 22} 200 {height - 84 - i * 22}] {target} >>'
+                for i, (_, target) in enumerate(links)) + ']'
+        add(f'<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {width} {height}] /Contents {pages[n] + 1} 0 R '
+            f'/Resources << /Font << /F {font} 0 R >> >> {annotations} >>')
+        add(f'<< /Length {len(text)} >> stream\n{text}\nendstream')
+    root = len(objects) + 1
+    # Preface; Part one > Chapter one.
+    add(f'<< /Type /Outlines /First {root + 1} 0 R /Last {root + 2} 0 R /Count 3 >>')
+    add(f'<< /Title (Preface) /Parent {root} 0 R /Next {root + 2} 0 R /Dest [{pages[0]} 0 R /Fit] >>')
+    add(f'<< /Title (Part one) /Parent {root} 0 R /Prev {root + 1} 0 R /First {root + 3} 0 R /Last {root + 3} 0 R '
+        f'/Count 1 /Dest [{pages[2]} 0 R /Fit] >>')
+    add(f'<< /Title (Chapter one) /Parent {root + 2} 0 R /Dest [{pages[4]} 0 R /XYZ 0 500 null] >>')
+    objects[tree - 1] = (f'<< /Type /Pages /Count {len(sizes)} /Kids [' + ' '.join(f'{p} 0 R' for p in pages) + '] >>').encode()
+    # Labels run i, ii, 1, 2, ... so label 3 is the fifth page.
+    objects[catalog - 1] = (f'<< /Type /Catalog /Pages {tree} 0 R /Outlines {root} 0 R '
+                            '/PageLabels << /Nums [0 << /S /r >> 2 << /S /D >>] >> >>').encode()
+    output, offsets = bytearray(b'%PDF-1.7\n'), []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(output))
+        output += b'%d 0 obj\n' % number + body + b'\nendobj\n'
+    start = len(output)
+    output += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1)
+    output += b''.join(b'%010d 00000 n \n' % offset for offset in offsets)
+    output += b'trailer << /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(objects) + 1, catalog, start)
+    path.write_bytes(output)
+
+
+structured_pdf(root / 'structured.pdf')
+print('Created structured PDF fixture with labels, outline, links, and combining accents')

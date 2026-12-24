@@ -179,7 +179,7 @@ Worked example 1:
                     == 3
         );
         let target = draft.passages[0].locator.clone();
-        self.goto(Destination::Locator(target.clone()), true);
+        self.goto(Target::Place(target.clone()), true);
         settle(800).await;
         checks["notebook_process_restart_reference_navigates"] =
             json!(self.record_for_save().and_then(|r| r.locator) == Some(target));
@@ -197,7 +197,7 @@ Worked example 1:
             );
             // Papers can emit a missing origin during passage restoration.
             // Exercise the real connected signal, including Rust conversion.
-            pdf.view
+            pdf.view()
                 .emit_by_name::<()>("handle-link", &[&target, &Option::<glib::Object>::None]);
             checks["notebook_pdf_link_accepts_missing_origin"] = json!(true);
         }
@@ -244,7 +244,7 @@ Worked example 1:
         );
         if let Some(Surface::Pdf(pdf)) = self.surface.borrow().as_ref() {
             checks["notebook_pdf_turn_tracks_visible_page"] = json!(
-                matches!((pdf.location(), pdf.stable_location()),
+                matches!((pdf.visible_location(), Some(pdf.location())),
                     (Some(Locator { anchor: Anchor::Pdf { page, .. }, .. }), Some(Locator { anchor: Anchor::Pdf { page: saved, .. }, .. }))
                     if page == saved)
             );
@@ -316,13 +316,13 @@ Worked example 1:
         });
         settle(800).await;
         let before = self.record_for_save().and_then(|r| r.locator);
-        self.goto(Destination::Locator(saved.locator.clone()), true);
+        self.goto(Target::Place(saved.locator.clone()), true);
         settle(900).await;
         checks["notebook_reference_returns_after_layout_change"] =
             json!(self.record_for_save().and_then(|r| r.locator) == Some(saved.locator.clone()));
         if let Some(Surface::Pdf(pdf)) = self.surface.borrow().as_ref() {
             checks["notebook_pdf_reference_reaches_visible_page"] = json!(
-                matches!((pdf.location(), &saved.locator.anchor),
+                matches!((pdf.visible_location(), &saved.locator.anchor),
                     (Some(Locator { anchor: Anchor::Pdf { page, .. }, .. }), Anchor::Pdf { page: expected, .. })
                     if page == *expected)
             );
@@ -337,7 +337,7 @@ Worked example 1:
         self.next_search_result(true);
         settle(400).await;
         let page_before_close = match self.surface.borrow().as_ref() {
-            Some(Surface::Pdf(pdf)) => pdf.model.page(),
+            Some(Surface::Pdf(pdf)) => pdf.model().page(),
             _ => -1,
         };
         // Clearing via the search entry keeps keyboard focus in the sidebar;
@@ -354,7 +354,7 @@ Worked example 1:
             settle(350).await;
             if let Some(Surface::Pdf(pdf)) = self.surface.borrow().as_ref() {
                 checks["notebook_pdf_closing_search_keeps_visible_page"] = json!(
-                    matches!((pdf.location(), pdf.stable_location()),
+                    matches!((pdf.visible_location(), Some(pdf.location())),
                         (Some(Locator { anchor: Anchor::Pdf { page, .. }, .. }), Some(Locator { anchor: Anchor::Pdf { page: saved, .. }, .. }))
                         if page == page_before_close && saved == page_before_close)
                 );
@@ -365,13 +365,13 @@ Worked example 1:
                 && buffer.cursor_position() == 51
         );
         let pdf_at_start = matches!(self.surface.borrow().as_ref(),
-            Some(Surface::Pdf(pdf)) if pdf.model.page() == 0);
+            Some(Surface::Pdf(pdf)) if pdf.model().page() == 0);
         if pdf_at_start {
             self.turn(true);
             settle(400).await;
         }
         let page_before_focus = match self.surface.borrow().as_ref() {
-            Some(Surface::Pdf(pdf)) => pdf.model.page(),
+            Some(Surface::Pdf(pdf)) => pdf.model().page(),
             _ => -1,
         };
         self.notebook.editor.grab_focus();
@@ -482,22 +482,22 @@ Worked example 1:
         }
         if let Some(Surface::Pdf(pdf)) = self.surface.borrow().as_ref() {
             checks["notebook_pdf_focus_and_resize_keep_visible_page"] =
-                json!(matches!(pdf.location(),
+                json!(matches!(pdf.visible_location(),
                     Some(Locator { anchor: Anchor::Pdf { page, .. }, .. })
                     if page == page_before_focus));
             checks["notebook_pdf_current_passage_matches_visible_page"] = json!(
-                matches!((pdf.location(), pdf.stable_location()),
+                matches!((pdf.visible_location(), Some(pdf.location())),
                     (Some(Locator { anchor: Anchor::Pdf { page, .. }, .. }), Some(Locator { anchor: Anchor::Pdf { page: saved, .. }, .. }))
-                    if page == saved && page == pdf.model.page())
+                    if page == saved && page == pdf.model().page())
             );
             if checks["notebook_pdf_focus_and_resize_keep_visible_page"] != true
                 || checks["notebook_pdf_current_passage_matches_visible_page"] != true
             {
                 eprintln!(
                     "PDF notebook position mismatch: before={page_before_focus}, model={}, visible={:?}, saved={:?}",
-                    pdf.model.page(),
-                    pdf.location(),
-                    pdf.stable_location()
+                    pdf.model().page(),
+                    pdf.visible_location(),
+                    Some(pdf.location())
                 );
             }
         }
@@ -853,7 +853,7 @@ Worked example 1:
         }
         self.change_settings(|settings| *settings = original.settings.clone());
         if let Some(locator) = original.locator {
-            self.goto(Destination::Locator(locator), false);
+            self.goto(Target::Place(locator), false);
         }
         self.window.set_default_size(1080, 820);
         settle(600).await;

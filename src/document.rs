@@ -112,7 +112,9 @@ impl Settings {
         self.font_size = self.font_size.clamp(14.0, 32.0);
         self.line_height = self.line_height.clamp(1.2, 2.2);
         self.width = self.width.clamp(480, 1100);
-        self.pdf_scale = self.pdf_scale.clamp(0.25, 5.0);
+        // A poster that fits the window is already smaller than a quarter. How
+        // far a page can be enlarged depends on its size, which Papers limits.
+        self.pdf_scale = self.pdf_scale.clamp(0.05, 50.0);
         self.rotation = self.rotation.rem_euclid(360) / 90 * 90;
         if !["serif", "sans", "publisher"].contains(&self.font.as_str()) {
             self.font = "serif".into();
@@ -276,6 +278,25 @@ mod tests {
                 ..
             }
         ));
+    }
+    #[test]
+    fn settings_leave_the_scale_of_a_page_to_its_size() {
+        // A poster that fits the window, and all that Papers allows for A4.
+        for pdf_scale in [0.1, 5.79] {
+            let mut settings = Settings {
+                pdf_scale,
+                rotation: -90,
+                ..Settings::default()
+            };
+            settings.normalize();
+            assert_eq!((settings.pdf_scale, settings.rotation), (pdf_scale, 270));
+        }
+        let mut settings = Settings {
+            pdf_scale: 0.0,
+            ..Settings::default()
+        };
+        settings.normalize();
+        assert!(settings.pdf_scale > 0.0);
     }
     #[test]
     fn locators_reject_unknown_versions_and_nonfinite_coordinates() {

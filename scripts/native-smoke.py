@@ -15,6 +15,7 @@ parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--stress', action='store_true')
 modes = parser.add_mutually_exclusive_group()
 modes.add_argument('--passages-only', action='store_true', help='Run source selection and notebook connection integration')
+modes.add_argument('--pdf-only', action='store_true', help='Run the PDF reader checks; needs the structured.pdf fixture')
 modes.add_argument('--notebook-only', action='store_true', help='Run the focused notebook integration flow')
 modes.add_argument('--startup-only', action='store_true', help='Open, snapshot, and close for repeated startup qualification')
 modes.add_argument('--startup-recovery', action='store_true', help='Exercise silent renderer timeout, retry, and cancellation')
@@ -24,7 +25,7 @@ parser.add_argument('--rapid', type=Path)
 parser.add_argument('--storage-failure', action='store_true')
 parser.add_argument('--wayland', action='store_true')
 args = parser.parse_args()
-focused = args.notebook_only or args.passages_only or args.startup_only or args.startup_recovery
+focused = args.pdf_only or args.notebook_only or args.passages_only or args.startup_only or args.startup_recovery
 args.output.mkdir(parents=True, exist_ok=True)
 if (args.output / 'report.json').exists():
     parser.error('Use a fresh output directory so evidence cannot be stale.')
@@ -45,6 +46,8 @@ if args.stress:
     env['READERO_SMOKE_STRESS'] = '1'
 if args.passages_only:
     env['READERO_SMOKE_PASSAGES'] = '1'
+if args.pdf_only:
+    env['READERO_SMOKE_PDF'] = '1'
 if args.notebook_only:
     env['READERO_SMOKE_NOTEBOOK'] = '1'
 if args.startup_only:
@@ -74,7 +77,7 @@ def run_application(environment, directory):
         process = subprocess.Popen(command, env=environment, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            returncode = process.wait(timeout=240)
+            returncode = process.wait(timeout=600 if args.pdf_only else 240)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGTERM)
             try:
@@ -126,6 +129,9 @@ if stress:
     checks['bounded_chapter_frames'] = max(item['tall'] for item in stress) <= 5
 log = (args.output / 'native.log').read_text()
 checks['no_native_criticals'] = '-CRITICAL **' not in log and 'panicked at' not in log
+if args.pdf_only:
+    checks['pdf_checks_completed'] = bool(report.get('pdf'))
+    checks.update({key: value is True for key, value in report.get('pdf', {}).items()})
 if args.passages_only:
     checks['passage_checks_completed'] = bool(report.get('passages'))
     checks.update({key: value is True for key, value in report.get('passages', {}).items()})

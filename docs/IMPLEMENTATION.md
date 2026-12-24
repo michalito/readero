@@ -1,6 +1,79 @@
 # Implementation and quality record
 
-Updated 22 December 2026 · Readero 0.1.1 personal preview
+Updated 24 December 2026 · Readero 0.1.1 personal preview
+
+## PDF reader review · 24 December 2026
+
+This review covers reading a PDF, and the seam between the shell and the two
+readers. The PDF part had never been reviewed on its own. Its engine objects were
+public, about 200 lines of engine wiring lived in the shell's opening and notebook
+modules, and some 30 places in the shell asked which reader was active.
+
+- `surface.rs` is now the one place that knows there are two readers. The shell
+  sends a `Target` and hears `Event`s, the same ones for every format. The
+  messages of the web page are private to `reflow.rs`.
+- `pdf.rs` keeps every Papers type to itself. `loading.rs` opens a file and
+  retries passwords, `links.rs` has links and contents, `search.rs` has search,
+  `passages.rs` has selected passages, `position.rs` has the reading position, and
+  `geometry.rs` says where a point of a page is in the view.
+
+Each defect below was reproduced natively against Papers 50.2 before it was fixed.
+Several had been on record as working, because the checks asked the engine for the
+position and shared its mistakes. The new checks look for a colored square on each
+page of the fixture in the rendered window instead.
+
+- **The place moved whenever the view changed shape.** Papers keeps its scroll
+  offset in proportion, which shows other words, and the reader then recorded
+  those as the new place. Opening the sidebar or the notebook could end on another
+  page. Every movement is now sorted by its cause. When the layout moved, the view
+  is brought back within the same layout, so that no other place is painted. When
+  the reader moved, the place follows at once, also a long way with the scrollbar.
+  A page turned with Papers' own keys, or shown by going on with Tab, and a zoom
+  with the wheel are followed with the next frame.
+- **A slow start showed the top of the page.** Restoring relied on two timers of
+  80 ms, which can run before the window is first laid out. The next scroll then
+  saved the wrong place. There are no timers now.
+- **Places were about 200 pixels off in turned documents with pages of several
+  sizes.** Papers turns a point upright with the size of its current page, not of
+  the page it found. The same mistake misplaced the marks of saved passages.
+- Contents listed page labels where the titles belong.
+- Searching never said that there were no matches, lost its results when the list
+  was left and opened again, and added a step to Back while it emptied Forward,
+  although searching goes nowhere. Choosing a match a second time did nothing, and
+  a match low on a page stayed out of view in Pages. A match is now a place of its
+  own, shown a third of the way down and kept through changes of mode and zoom.
+  Results show the page label and the words around the match. Next goes on from
+  the match that was clicked, and Escape ends a search.
+- **Selections with separately written accents could not be saved.** Papers
+  normalizes the text of a selection, but not the text of a page, and the two were
+  compared. A quotation now consists of the words of its pages, with a line break
+  between pages, which used to run into each other.
+- Entering the document with Tab went to its first page. Going on with Tab in
+  Pages showed one page and remembered another.
+- Links that say next, previous, first or last page work. A link to another file
+  says that it is not followed. An unknown page label is reported.
+- Zoom changes by a fifth at every step instead of by a fixed amount, and a large
+  sheet can be shown at less than a quarter of its size. Zooming with the wheel or
+  a pinch was forgotten when the document was closed.
+- Contents and matches that arrived while another document was being prepared were
+  lost if that opening was cancelled.
+
+Saved data is unchanged. Saved quotations keep their words; the location of a new
+one is the top of the words instead of the end at which the selection began.
+
+The 18 native flows ran in an isolated Ubuntu 26.04 container with synthetic data
+and private Xvfb and D-Bus sessions, with WebKit's user-namespace sandbox disabled
+only there; this is not sandbox qualification. The new PDF flow has 104 checks. The
+flow for protected documents had stopped returning to its own document after a
+notebook check, so it tested another one; it passes again. There are 108 Rust tests,
+with strict Clippy, and 10 installer tests. The fixes were broken again on purpose
+in 19 ways, one at a time, and every one was noticed. The independent review took
+five passes. It raised 42 points, many of them by its own native probes, and nothing
+that blocks at the end.
+
+One gap is known and accepted: going on with Tab in Pages is followed with the next
+frame, so something done within the same frame still sees the page before. Real
+touchpads, pinching and Wayland were not tried.
 
 ## Reading surface review · 22 December 2026
 
@@ -727,12 +800,13 @@ The [PRD](MVP_PRD.md) remains the acceptance baseline. This preview is ready for
 - `state.rs` owns schema v3 and the SQLite implementation: a stateless repository for transactional record updates, notebooks, bookmarks, recents, and relinking. Identity resolves from stored data only (an id match beats a path match, and the stored path wins); columns are authoritative over the JSON payload. Reading state uses this implementation directly, including real temporary SQLite databases in its tests.
 - `resource.rs` validates archive/resource limits and serves only capability-scoped resources. Every file read is bounded regardless of the size an archive declares. Markdown sidecars resolve within the source directory after canonicalization and must be regular files, judged by the opened file; EPUBs are not extracted to disk.
 - `markdown.rs` renders the defined dialect and owns the synthetic publication it is read through: content with stable content-block IDs, a nested outline, the package documents, and heading addresses.
-- `desktop/pdf.rs` adapts Papers models, native page coordinates, async loading, search, and settled restoration.
-- `desktop/reflow.rs` owns WebKit setup, local resource delivery, lifecycle cancellation, and typed messages. The native bridge exists only in a named script world.
+- `desktop/surface.rs` is what the shell reads through: one `Surface` over both readers, the `Event`s they send, and the `Target`s they go to.
+- `desktop/pdf.rs` and its modules adapt Papers: loading, links and contents, search, passages, and the reading position. `pdf/position.rs` alone moves the view, by the points `pdf/geometry.rs` finds; it tells the reader's movements from those of the layout. No Papers type leaves the module, except to the opt-in native checks.
+- `desktop/reflow.rs` owns WebKit setup, local resource delivery, lifecycle cancellation, and the messages exchanged with the page. The native bridge exists only in a named script world.
 - `desktop/shell.rs` coordinates a single active document; controls, home, navigation, and persistence live in separate modules.
-- `assets/surface.js` owns the reading position and the order of navigation and layout; `reader.js` connects it to the native side. `publication.js` loads and sanitizes sections and is the only user of the EPUB engine; `styles.js` combines publisher styles with the reader's appearance. `continuous.js` and `paged.js` are the two views behind one contract, `anchors.js` names and finds positions, and `passages.js` owns selected quotation capture, verification and indication. Continuous reading keeps at most five neighboring chapter frames, and more only while chapters are too short to fill a screen beyond each edge. The pinned foliate-js files have two local patches, listed in `vendor/README.md`. Papers' manual bindings add safe rectangle construction and selection-style access; generated bindings and the engine remain unchanged.
+- `assets/surface.js` owns the reading position and the order of navigation and layout; `reader.js` connects it to the native side. `publication.js` loads and sanitizes sections and is the only user of the EPUB engine; `styles.js` combines publisher styles with the reader's appearance. `continuous.js` and `paged.js` are the two views behind one contract, `anchors.js` names and finds positions, and `passages.js` owns selected quotation capture, verification and indication. Continuous reading keeps at most five neighboring chapter frames, and more only while chapters are too short to fill a screen beyond each edge. The pinned foliate-js files have two local patches, listed in `vendor/README.md`. Papers' manual bindings add safe rectangle construction, selection-style access, and the rectangles of a match; generated bindings and the engine remain unchanged.
 
-Native calls remain on the GTK thread except work dispatched through Papers' scheduler. ZIP/Markdown resource work uses background tasks. PDFs have a 64 MiB page cache; reflow resources are tied to the active document. Search is incremental and capped at 500 displayed matches. Save events coalesce at 750 ms with a two-second maximum requested interval; closing awaits a renderer checkpoint and the final save, with a visible failure and a choice to keep the window open. The checkpoint returns the last known place when navigation takes longer than 1.5 seconds, and has a three-second deadline.
+Native calls remain on the GTK thread except work dispatched through Papers' scheduler. ZIP/Markdown resource work uses background tasks. PDFs have a 64 MiB page cache; reflow resources are tied to the active document. Search is capped at 500 displayed matches; EPUB and Markdown show them as they are found, a PDF when it has been searched. Save events coalesce at 750 ms with a two-second maximum requested interval; closing awaits a renderer checkpoint and the final save, with a visible failure and a choice to keep the window open. The checkpoint returns the last known place when navigation takes longer than 1.5 seconds, and has a three-second deadline.
 
 The resource boundary combines a per-document random host, canonical path checks, archive size/expansion limits, an ephemeral WebKit session, navigation policy, content sanitization, document CSP, disabled authored JavaScript markup, and a private native-message world. These are tested boundaries, not a claim that a general-purpose rendering engine has no security defects.
 

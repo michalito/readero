@@ -37,7 +37,7 @@ impl Request {
 struct Candidate {
     request: Request,
     reader: Option<(DocumentRecord, Reflow)>,
-    job: Option<papers_view::JobLoad>,
+    loading: Option<pdf::Loading>,
     password: Option<adw::AlertDialog>,
     startup_timer: Option<glib::SourceId>,
     sidebar: bool,
@@ -90,14 +90,14 @@ impl Shell {
         if self.opening.closing.get() {
             return;
         }
-        self.discard_candidate(true);
+        self.give_up_candidate(true);
         let serial = self.opening.serial.get();
         let path = request.path.clone();
         let reload = request.reload;
         self.opening.candidate.replace(Some(Candidate {
             request,
             reader: None,
-            job: None,
+            loading: None,
             password: None,
             startup_timer: None,
             sidebar: self.sidebar().reveals_child(),
@@ -186,115 +186,48 @@ impl Shell {
     fn load_pdf(self: &Rc<Self>, record: DocumentRecord, serial: u64) {
         let weak = Rc::downgrade(self);
         let path = record.path.clone();
-        let job = pdf::load(&path, move |result, supplied_password| {
+        let loading = pdf::Loading::start(&path, move |outcome| {
             let Some(s) = weak.upgrade() else {
                 return;
             };
             if !s.is_open(serial) {
                 return;
             }
-            match result {
-                Ok(doc) => {
-                    let mut record = record.clone();
-                    s.capture_latest(&mut record);
-                    if doc.n_pages() <= 0 {
-                        s.open_error("This PDF has no readable pages.");
-                        return;
-                    }
-                    if let Some(candidate) = s.opening.candidate.borrow_mut().as_mut() {
-                        candidate.job.take();
-                    }
-                    let committed = s.commit_open(record.clone());
-                    let generation = committed.generation;
-                    let weak = Rc::downgrade(&s);
-                    let pdf = Pdf::new(&doc, &record.settings, move |locator, label| {
-                        if let Some(s) = weak.upgrade()
-                            && s.is_current(generation)
-                        {
-                            s.position(locator, &label);
-                        }
-                    });
-                    s.content().add_named(&pdf.widget, Some("reader"));
-                    s.content().set_visible_child_name("reader");
-                    s.surface.replace(Some(Surface::Pdf(Rc::clone(&pdf))));
-                    s.wire_pdf_passages(&pdf, generation);
-                    let title = doc
-                        .title()
-                        .filter(|title| !title.trim().is_empty())
-                        .map(|x| x.to_string())
-                        .unwrap_or_else(|| record.title.clone());
-                    let weak = Rc::downgrade(&s);
-                    pdf.search.connect_finished(move |_, count| {
-                        if let Some(s) = weak.upgrade()
-                            && s.is_current(generation)
-                        {
-                            s.pdf_search_results(count);
-                        }
-                    });
-                    s.ready(generation, &title);
-                    pdf.restore(record.locator.clone());
-                    s.arm_reload();
-                    let weak = Rc::downgrade(&s);
-                    let weak_pdf = Rc::downgrade(&pdf);
-                    // Papers can supply a null origin. The generated binding
-                    // assumes both signal arguments are non-null; we only need
-                    // the notification, so leave those values undecoded.
-                    pdf.view.connect_local("handle-link", false, move |_| {
-                        if let Some(s) = weak.upgrade()
-                            && s.is_current(generation)
-                            && let Some(pdf) = weak_pdf.upgrade()
-                            && !pdf.is_restoring()
-                            && let Some(locator) = pdf.stable_location()
-                        {
-                            s.cancel_passage_navigation();
-                            s.push_history(locator);
-                            s.sync_controls();
-                        }
-                        None
-                    });
-                    let weak = Rc::downgrade(&s);
-                    pdf.view.connect_external_link(move |_, action| {
-                        if let Some(s) = weak.upgrade()
-                            && let Some(uri) = action.uri()
-                        {
-                            s.external(&uri);
-                        }
-                    });
-                    // Papers' outline job assumes a non-null links model.
-                    // PDFs without an outline must not enqueue that job.
-                    if !doc
-                        .dynamic_cast_ref::<papers_document::DocumentLinks>()
-                        .is_some_and(|links| links.has_document_links())
-                    {
-                        return;
-                    }
-                    let outlines = papers_view::JobLinks::new(&doc);
-                    let weak = Rc::downgrade(&s);
-                    outlines.connect_finished(move |job| {
-                        let Some(s) = weak.upgrade() else {
-                            return;
-                        };
-                        if !s.is_current(generation) {
-                            return;
-                        }
-                        if let Some(model) = job.model() {
-                            let mut items = Vec::new();
-                            collect_outline(&model, 0, &mut items);
-                            s.toc.replace(items);
-                            s.refresh_sidebar();
-                        }
-                    });
-                    outlines.scheduler_push_job(papers_view::JobPriority::PriorityLow);
-                }
-                Err(error) if error.matches(papers_document::DocumentError::Encrypted) => {
-                    s.password(serial, supplied_password)
-                }
-                Err(error) => s.open_error(&error.to_string()),
+            match outcome {
+                pdf::Outcome::Opened(document) => s.show_pdf(&document, record.clone()),
+                pdf::Outcome::Locked { refused } => s.password(serial, refused),
+                pdf::Outcome::Failed(message) => s.open_error(&message),
             }
         });
         if let Some(candidate) = self.opening.candidate.borrow_mut().as_mut() {
-            candidate.job = Some(job);
+            candidate.loading = Some(loading);
         }
+    }
+
+    fn show_pdf(self: &Rc<Self>, document: &pdf::Document, mut record: DocumentRecord) {
+        self.capture_latest(&mut record);
+        let generation = self.commit_open(record.clone()).generation;
+        let weak = Rc::downgrade(self);
+        let pdf = Pdf::new(
+            document,
+            &record.settings,
+            record.locator.as_ref(),
+            move |event| {
+                if let Some(s) = weak.upgrade() {
+                    s.surface_event(generation, event);
+                }
+            },
+        );
+        self.content().add_named(pdf.widget(), Some("reader"));
+        self.content().set_visible_child_name("reader");
+        self.surface.replace(Some(Surface::Pdf(pdf)));
+        self.ready(generation, &document.title().unwrap_or(record.title));
+        // A new document has a place from the start, and a saved one can have
+        // been outside this file.
+        if let Some(surface) = self.surface.borrow().as_ref() {
+            surface.report();
+        }
+        self.arm_reload();
     }
 
     // Opening has its own serial: the current reader keeps accepting position
@@ -378,8 +311,19 @@ impl Shell {
     }
 
     pub(super) fn cancel_open(self: &Rc<Self>) {
-        self.discard_candidate(true);
+        self.give_up_candidate(true);
         self.arm_reload();
+    }
+
+    /// Goes back to the active reader, whose lists were not kept up to date
+    /// while the candidate was laid out over it. Close shows them again itself,
+    /// if the window stays open.
+    fn give_up_candidate(self: &Rc<Self>, retry_reload: bool) {
+        let hidden = self.candidate_mapped();
+        self.discard_candidate(retry_reload);
+        if hidden && self.surface.borrow().is_some() && !self.opening.closing.get() {
+            self.refresh_sidebar();
+        }
     }
 
     fn discard_candidate(&self, retry_reload: bool) {
@@ -391,9 +335,6 @@ impl Shell {
             }
             if retry_reload && candidate.request.reload && self.opening.dirty.borrow().is_none() {
                 self.opening.dirty.replace(Some(candidate.request.path));
-            }
-            if let Some(job) = candidate.job {
-                job.cancel();
             }
             if let Some(dialog) = candidate.password {
                 dialog.close();
@@ -416,7 +357,7 @@ impl Shell {
             .borrow()
             .as_ref()
             .is_some_and(|c| c.request.reload);
-        self.discard_candidate(false);
+        self.give_up_candidate(false);
         if self.surface.borrow().is_some() {
             self.content().set_visible_child_name("reader");
             let action = if reload { "update" } else { "open" };
@@ -490,14 +431,14 @@ impl Shell {
                 return;
             };
             if let Some(generation) = committed.get() {
-                s.reflow_event(generation, event);
+                s.surface_event(generation, event);
                 return;
             }
             if !s.is_open(serial) {
                 return;
             }
             match &event {
-                reflow::Event::Ready { .. } => {
+                Event::Ready { .. } => {
                     let pending = s
                         .opening
                         .candidate
@@ -513,11 +454,12 @@ impl Shell {
                         .then(|| record.locator.clone())
                         .flatten();
                     if let Some(latest) = &restore
-                        && let reflow::Event::Ready { locator, .. } = &mut event
+                        && let Event::Ready { position, .. } = &mut event
                     {
                         // Ready describes the earlier staging snapshot. Keep
                         // the final active location until the renderer catches up.
-                        *locator = Some(latest.clone());
+                        let label = s.label("position_label").text().into();
+                        *position = Some((latest.clone(), label));
                     }
                     let result = s.commit_open(record);
                     let generation = result.generation;
@@ -527,25 +469,24 @@ impl Shell {
                     s.content().set_visible_child_name("reader");
                     reader.view.set_sensitive(true);
                     s.surface.replace(Some(Surface::Reflow(reader)));
-                    s.wire_reflow_passages();
-                    s.reflow_event(generation, event);
+                    s.surface_event(generation, event);
                     s.opening_controls(true);
                     if let Some(locator) = restore {
-                        s.goto(Destination::Locator(locator), false);
+                        s.goto(Target::Place(locator), false);
                     }
                     if let Some(visible) = result.sidebar {
                         s.sidebar().set_reveal_child(visible && !s.focus.get());
                     }
                     if let Some(href) = result.href {
-                        s.goto(Destination::Href(href), false);
+                        s.goto(Target::Href(href), false);
                     }
                     s.arm_reload();
                     for message in notices.take() {
                         s.toast(&message);
                     }
                 }
-                reflow::Event::Error { message } => s.open_error(message),
-                reflow::Event::Notice { message } => notices.borrow_mut().push(message.clone()),
+                Event::Failed { message } => s.open_error(message),
+                Event::Notice { message } => notices.borrow_mut().push(message.clone()),
                 _ => {}
             }
         });
@@ -597,97 +538,69 @@ impl Shell {
         self.save();
     }
 
-    pub(super) fn reflow_event(self: &Rc<Self>, generation: u64, event: reflow::Event) {
+    pub(super) fn surface_event(self: &Rc<Self>, generation: u64, event: Event) {
         if !self.is_current(generation) {
             return;
         }
         if self.candidate_mapped() {
             // A location posted before the active reader was hidden can arrive
             // while its replacement lays out. Keep it for commit_open's save,
-            // without letting the hidden reader change the candidate's UI.
-            if let reflow::Event::Location { locator, .. } = event
-                && self.is_ready()
-                && locator.validate().is_ok()
-                && let Some(record) = self.current.borrow_mut().as_mut()
-            {
-                record.locator = Some(locator);
-                self.schedule_save();
+            // without letting the hidden reader change the candidate's UI. The
+            // footer still belongs to the hidden one. Its lists are shown again
+            // if the candidate is given up.
+            match event {
+                Event::Location { locator, label }
+                    if self.is_ready() && locator.validate().is_ok() =>
+                {
+                    self.label("position_label").set_text(&label);
+                    if let Some(record) = self.current.borrow_mut().as_mut() {
+                        record.locator = Some(locator);
+                    }
+                    self.schedule_save();
+                }
+                Event::Contents(contents) => {
+                    self.toc.replace(contents);
+                }
+                _ => {}
             }
             return;
         }
         match event {
-            reflow::Event::Selection { serial, available } => {
-                self.source_selection(serial, available)
-            }
-            reflow::Event::Ready {
+            Event::Ready {
                 title,
-                toc,
-                locator,
-                total,
+                contents,
+                position,
             } => {
-                self.toc.replace(
-                    toc.into_iter()
-                        .map(|item| NavigationItem {
-                            label: item.label,
-                            depth: item.depth,
-                            target: Destination::Href(item.href),
-                        })
-                        .collect(),
-                );
+                self.toc.replace(contents);
                 self.ready(generation, &title);
-                if let Some(locator) = locator {
-                    let section = match &locator.anchor {
-                        Anchor::Reflow { section, .. } => section + 1,
-                        _ => 1,
-                    };
-                    let label = reflow_label(&locator, section, total);
+                if let Some((locator, label)) = position {
                     self.position(locator, &label);
                 }
             }
-            reflow::Event::Location {
-                locator,
-                section,
-                total,
-            } => {
-                let label = reflow_label(&locator, section, total);
-                self.position(locator, &label);
-            }
-            reflow::Event::Search {
-                query,
-                items,
-                complete,
-            } => {
-                if self.object::<gtk::DropDown>("sidebar_kind").selected() == 2
-                    && self.entry().text().as_str() == query
-                {
-                    self.clear_navigation();
-                    self.label("search_status").set_text(&format!(
-                        "{}{} matches{}",
-                        items.len(),
-                        if items.len() == 500 { "+" } else { "" },
-                        if complete { "" } else { " · searching…" }
-                    ));
-                    for item in items {
-                        self.navigation_row(&item.label, Destination::Locator(item.locator), 0);
-                    }
+            Event::Location { locator, label } => self.position(locator, &label),
+            Event::Moved => self.cancel_passage_navigation(),
+            Event::Zoomed { scale } => {
+                if let Some(record) = self.current.borrow_mut().as_mut() {
+                    record.settings.pdf_sizing = "custom".into();
+                    record.settings.pdf_scale = scale;
+                    record.settings.normalize();
                 }
+                self.schedule_save();
             }
-            reflow::Event::Jump { locator } => {
-                if let Some(locator) = locator {
+            Event::Jump { from } => {
+                if let Some(locator) = from {
                     self.push_history(locator);
                     self.sync_controls();
                 }
             }
-            reflow::Event::External { href } => self.external(&href),
-            reflow::Event::Related { href } => self.related(&href),
-            reflow::Event::Escape { handled } => {
-                if !handled {
-                    self.escape_chrome();
-                }
-            }
-            reflow::Event::Notice { message } | reflow::Event::Error { message } => {
-                self.toast(&message)
-            }
+            Event::External { href } => self.external(&href),
+            Event::Related { href } => self.related(&href),
+            Event::Failed { message } | Event::Notice { message } => self.toast(&message),
+            Event::Selection { available } => self.source_selection(available),
+            Event::Capture => self.save_selected_passage(),
+            Event::Contents(contents) => self.show_contents(contents),
+            Event::Matches(matches) => self.show_matches(matches),
+            Event::Escape => self.escape_chrome(),
         }
     }
 
@@ -710,10 +623,7 @@ impl Shell {
     fn dispose_reader(&self) {
         let surface = self.surface.borrow_mut().take();
         if let Some(surface) = &surface {
-            match surface {
-                Surface::Pdf(pdf) => pdf.cancel(),
-                Surface::Reflow(reflow) => reflow.close(),
-            }
+            surface.close();
         }
         if let Some(widget) = self.content().child_by_name("reader") {
             self.content().remove(&widget);
@@ -749,18 +659,10 @@ impl Shell {
                 if response == "unlock" {
                     let password = entry.text().to_string();
                     entry.set_text("");
-                    // Papers retains the encrypted document on its first job.
-                    // A fresh job ignores its password on that initial load;
-                    // retry the retained job so the security interface applies it.
-                    let job = s
-                        .opening
-                        .candidate
-                        .borrow()
-                        .as_ref()
-                        .and_then(|c| c.job.clone());
-                    if let Some(job) = job {
-                        job.set_password(Some(&password));
-                        job.scheduler_push_job(papers_view::JobPriority::PriorityUrgent);
+                    if let Some(candidate) = s.opening.candidate.borrow().as_ref()
+                        && let Some(loading) = &candidate.loading
+                    {
+                        loading.unlock(&password);
                     }
                 } else {
                     s.cancel_open();
@@ -872,7 +774,7 @@ impl Shell {
             {
                 self.change_settings(|settings| *settings = target.settings.clone());
             }
-            self.goto(Destination::Locator(target.locator), false);
+            self.goto(Target::Place(target.locator), false);
         } else {
             self.open_document(Request {
                 location: Some(target.clone()),
@@ -1019,7 +921,7 @@ impl Shell {
         self.notebook.panel.set_sensitive(false);
         let mut record = self.record_for_save();
         let checkpoint = match self.surface.borrow().as_ref() {
-            Some(Surface::Reflow(reader)) if record.is_some() => Some(reader.checkpoint()),
+            Some(surface) if record.is_some() => surface.checkpoint(),
             _ => None,
         };
         if let Some(timer) = self.save_timer.borrow_mut().take() {
@@ -1061,8 +963,11 @@ impl Shell {
                             s.notebook.panel.set_sensitive(true);
                             s.notebook.editor.set_editable(s.notebook.draft().is_some());
                             s.opening_controls(true);
-                            if let Some(Surface::Reflow(reader)) = s.surface.borrow().as_ref() {
-                                reader.command(reflow::Command::Snapshot);
+                            if let Some(surface) = s.surface.borrow().as_ref() {
+                                surface.report();
+                            }
+                            if s.surface.borrow().is_some() {
+                                s.refresh_sidebar();
                             }
                             s.arm_reload();
                         }

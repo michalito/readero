@@ -1,16 +1,25 @@
+//! Selected passages: capturing one, finding it again and pointing it out.
 use super::*;
 use readero::{
     document::{Error, Result},
     passage::{
-        Capture, MAX_PDF_PAGES, MAX_QUOTE_BYTES, PdfFragment, Quotation, Target, unique_match,
+        Capture, MAX_PDF_PAGES, MAX_QUOTE_BYTES, PdfFragment, Quotation, Target as Source,
+        unique_match,
     },
 };
 
-pub struct ResolvedPassage {
-    locator: Locator,
-    regions: Vec<(i32, Vec<[f64; 4]>)>,
-    pub recovered: bool,
-    pub capture: Capture,
+use std::cell::OnceCell;
+
+/// Rectangles around words of one page, in upright page coordinates.
+pub(super) struct Region {
+    page: i32,
+    lines: Vec<[f64; 4]>,
+}
+
+/// Where the words of a resolved passage are.
+pub struct Passage {
+    place: Place,
+    regions: Vec<Region>,
 }
 
 fn failure() -> Error {
@@ -18,9 +27,134 @@ fn failure() -> Error {
         "The saved words could not be identified confidently. This passage needs relinking.".into(),
     )
 }
-fn rectangle(points: [f64; 4]) -> document::Rectangle {
-    document::Rectangle::from_coordinates(points[0], points[1], points[2], points[3])
+
+/// One page's words and where they are.
+struct PageText {
+    index: i32,
+    page: document::Page,
+    document: document::Document,
+    text: String,
+    layout: OnceCell<Option<Vec<document::Rectangle>>>,
 }
+
+/// Words Papers selects on a page.
+struct Selected {
+    points: document::Rectangle,
+    style: document::SelectionStyle,
+    quote: String,
+    region: gtk::cairo::Region,
+}
+
+impl PageText {
+    fn open(document: &document::Document, index: i32) -> Result<Self> {
+        if !(0..document.n_pages()).contains(&index) {
+            return Err(failure());
+        }
+        let page = document.page(index).ok_or_else(failure)?;
+        let text = document
+            .dynamic_cast_ref::<document::DocumentText>()
+            .and_then(|source| source.text(&page))
+            .map(String::from)
+            .unwrap_or_default();
+        Ok(Self {
+            index,
+            page,
+            document: document.clone(),
+            text,
+            layout: OnceCell::new(),
+        })
+    }
+
+    /// One rectangle for every character of the text.
+    fn layout(&self) -> Option<&[document::Rectangle]> {
+        self.layout
+            .get_or_init(|| {
+                self.document
+                    .dynamic_cast_ref::<document::DocumentText>()?
+                    .text_layout(&self.page)
+            })
+            .as_deref()
+    }
+
+    fn select(
+        &self,
+        mut points: document::Rectangle,
+        style: document::SelectionStyle,
+    ) -> Option<Selected> {
+        let selector = self.document.dynamic_cast_ref::<document::Selection>()?;
+        let quote = selector.selected_text(&self.page, style, &mut points)?;
+        let context =
+            document::RenderContext::new(&self.page, 0, 1.0, document::RenderAnnotsFlags::empty());
+        let region = selector.selection_region(&context, style, &mut points)?;
+        Some(Selected {
+            points,
+            style,
+            quote: quote.into(),
+            region,
+        })
+    }
+
+    /// The words of a saved fragment, if they are still where it says.
+    fn verify(&self, saved: &PdfFragment) -> Option<Selected> {
+        let [x1, y1, x2, y2] = saved.points;
+        let (width, height) = self.document.page_size(self.index);
+        if x1.max(x2) > width || y1.max(y2) > height {
+            return None;
+        }
+        let selected = self.select(
+            document::Rectangle::from_coordinates(x1, y1, x2, y2),
+            style(saved.style),
+        )?;
+        let (prefix, suffix) = self.context(&selected);
+        (selected.quote == saved.quote
+            && prefix.ends_with(&saved.prefix)
+            && suffix.starts_with(&saved.suffix))
+        .then_some(selected)
+    }
+
+    /// The words of a saved fragment elsewhere on its page, if nothing else
+    /// could be meant.
+    fn find(&self, saved: &PdfFragment) -> Option<Selected> {
+        let offset = unique_match(&self.text, &saved.quote, &saved.prefix, &saved.suffix)?;
+        let start = self.text[..offset].chars().count();
+        let end = start + saved.quote.chars().count();
+        let (first, last) = (self.layout()?.get(start)?, self.layout()?.get(end - 1)?);
+        self.select(
+            document::Rectangle::from_coordinates(
+                first.x1(),
+                (first.y1() + first.y2()) / 2.0,
+                last.x2(),
+                (last.y1() + last.y2()) / 2.0,
+            ),
+            document::SelectionStyle::Glyph,
+        )
+        .filter(|selected| selected.quote == saved.quote)
+    }
+
+    fn context(&self, selected: &Selected) -> (String, String) {
+        context(&self.text, &selected.quote, &selected.region, || {
+            self.layout()
+        })
+    }
+
+    fn fragment(&self, selected: Selected) -> PdfFragment {
+        let (prefix, suffix) = self.context(&selected);
+        let points = &selected.points;
+        PdfFragment {
+            page: self.index,
+            points: [points.x1(), points.y1(), points.x2(), points.y2()],
+            style: match selected.style {
+                document::SelectionStyle::Word => 1,
+                document::SelectionStyle::Line => 2,
+                _ => 0,
+            },
+            quote: selected.quote,
+            prefix,
+            suffix,
+        }
+    }
+}
+
 fn style(value: i32) -> document::SelectionStyle {
     match value {
         1 => document::SelectionStyle::Word,
@@ -28,14 +162,99 @@ fn style(value: i32) -> document::SelectionStyle {
         _ => document::SelectionStyle::Glyph,
     }
 }
-fn context(
+
+impl Region {
+    fn new(page: i32, selected: &Selected) -> Self {
+        let region = &selected.region;
+        Self {
+            page,
+            lines: (0..region.num_rectangles())
+                .map(|index| {
+                    let line = region.rectangle(index);
+                    [
+                        f64::from(line.x()),
+                        f64::from(line.y()),
+                        f64::from(line.x() + line.width()),
+                        f64::from(line.y() + line.height()),
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    /// Where to read from to see these words, on a page turned by `rotation`.
+    /// The ends of the selection would not do: a selection made upwards starts
+    /// at its last line, and a rotated page has another corner on top.
+    fn place(&self, rotation: i32) -> Option<Place> {
+        let bounds = self.lines.iter().copied().reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })?;
+        let (x, y) = match rotation {
+            90 => (bounds[0], bounds[3]),
+            180 => (bounds[2], bounds[3]),
+            270 => (bounds[2], bounds[1]),
+            _ => (bounds[0], bounds[1]),
+        };
+        Some(Place {
+            page: self.page,
+            x: x.max(0.0),
+            y: y.max(0.0),
+            viewport_y: 24.0,
+        })
+    }
+}
+
+/// The words of fragments in page order, unchanged, so that they can be verified
+/// one page at a time. Papers' own text of a selection is normalized, which
+/// changes accents written separately, and runs one page into the next.
+fn join(fragments: &[PdfFragment]) -> String {
+    let mut quote = String::new();
+    for fragment in fragments {
+        if !quote.is_empty() && !quote.ends_with(char::is_whitespace) {
+            quote.push('\n');
+        }
+        quote.push_str(&fragment.quote);
+    }
+    quote
+}
+
+fn capture(
+    quote: String,
+    fragments: Vec<PdfFragment>,
+    regions: &[Region],
+    revision: &str,
+) -> Result<Capture> {
+    let capture = Capture {
+        locator: regions
+            .first()
+            .and_then(|region| region.place(0))
+            .ok_or_else(failure)?
+            .locator(),
+        quotation: Quotation {
+            quote,
+            revision: revision.into(),
+            target: Source::Pdf { fragments },
+        },
+    };
+    capture.quotation.validate(&capture.locator)?;
+    Ok(capture)
+}
+
+/// Up to 128 characters on either side of the quote. A quote that occurs more
+/// than once is told apart by the glyphs that are selected.
+fn context<'a>(
     text: &str,
     quote: &str,
     selected: &gtk::cairo::Region,
-    layout: Option<&[document::Rectangle]>,
+    layout: impl FnOnce() -> Option<&'a [document::Rectangle]>,
 ) -> (String, String) {
     let offset = unique_match(text, quote, "", "").or_else(|| {
-        let layout = layout?;
+        let layout = layout()?;
         let mut found = None;
         let mut offset = 0;
         let mut character_offset = 0;
@@ -85,349 +304,219 @@ fn context(
 }
 
 impl Pdf {
-    #[cfg(feature = "smoke")]
-    pub fn passage_highlighted(&self) -> bool {
-        !self.passage_regions.borrow().is_empty()
-    }
-
     pub fn capture_selection(&self, revision: &str) -> Result<Capture> {
-        if self.model.rotation() != 0 {
+        if !self.is_upright() {
             return Err(Error::Invalid(
                 "Rotate the PDF upright before selecting text.".into(),
             ));
         }
-        if !self.view.has_selection() {
+        let selections = self.view.selections();
+        if selections.is_empty() {
             return Err(Error::Invalid(
                 "Select text in the document first. Scanned pages may have no selectable text."
                     .into(),
             ));
         }
-        let selections = self.view.selections();
         if selections.len() > MAX_PDF_PAGES {
             return Err(Error::Invalid(
                 "Select a shorter passage (at most 32 PDF pages).".into(),
             ));
         }
-        let doc = self.model.document().ok_or_else(failure)?;
-        let selector = doc
-            .dynamic_cast_ref::<document::Selection>()
-            .ok_or_else(failure)?;
-        let text_doc = doc.dynamic_cast_ref::<document::DocumentText>();
-        let mut fragments = Vec::new();
+        let document = self.model.document().ok_or_else(failure)?;
+        let (mut fragments, mut regions) = (Vec::new(), Vec::new());
         let mut bytes = 0;
         for selection in selections {
-            let page = doc.page(selection.page()).ok_or_else(failure)?;
-            let mut rect = selection.rect();
-            let quote = selector
-                .selected_text(&page, selection.style(), &mut rect)
-                .ok_or_else(failure)?
-                .to_string();
-            if quote.trim().is_empty() {
+            let page = PageText::open(&document, selection.page())?;
+            let selected = page
+                .select(selection.rect(), selection.style())
+                .ok_or_else(failure)?;
+            if selected.quote.trim().is_empty() {
                 continue;
             }
-            bytes += quote.len();
+            bytes += selected.quote.len();
             if bytes > MAX_QUOTE_BYTES {
                 return Err(Error::Invalid(
                     "Select a shorter passage (at most 64 KiB of text).".into(),
                 ));
             }
-            let text = text_doc.and_then(|t| t.text(&page)).unwrap_or_default();
-            let rc =
-                document::RenderContext::new(&page, 0, 1.0, document::RenderAnnotsFlags::empty());
-            let region = selector
-                .selection_region(&rc, selection.style(), &mut rect)
-                .ok_or_else(failure)?;
-            let layout = if unique_match(&text, &quote, "", "").is_none() {
-                text_doc.and_then(|t| t.text_layout(&page))
-            } else {
-                None
-            };
-            let (prefix, suffix) = context(&text, &quote, &region, layout.as_deref());
-            fragments.push(PdfFragment {
-                page: selection.page(),
-                points: [rect.x1(), rect.y1(), rect.x2(), rect.y2()],
-                style: match selection.style() {
-                    document::SelectionStyle::Word => 1,
-                    document::SelectionStyle::Line => 2,
-                    _ => 0,
-                },
-                quote,
-                prefix,
-                suffix,
-            });
+            regions.push(Region::new(page.index, &selected));
+            fragments.push(page.fragment(selected));
         }
-        fragments.sort_by_key(|f| f.page);
-        let first = fragments.first().ok_or_else(failure)?;
-        let locator = Locator {
-            version: 1,
-            anchor: Anchor::Pdf {
-                page: first.page,
-                x: first.points[0],
-                y: first.points[1],
-                viewport_y: 24.0,
-            },
-        };
-        let quotation = Quotation {
-            quote: self.view.selected_text().ok_or_else(failure)?.to_string(),
-            revision: revision.into(),
-            target: Target::Pdf { fragments },
-        };
-        quotation.validate(&locator)?;
-        Ok(Capture { locator, quotation })
+        fragments.sort_by_key(|fragment| fragment.page);
+        regions.sort_by_key(|region| region.page);
+        capture(join(&fragments), fragments, &regions, revision)
     }
 
-    /// Resolve only saved pages. Every candidate is re-extracted before display.
-    pub fn resolve_passage(&self, passage: &Quotation, revision: &str) -> Result<ResolvedPassage> {
-        let Target::Pdf { fragments } = &passage.target else {
+    /// Finds a saved passage on the pages it was saved from. The words are
+    /// taken from the document again, never from what was saved.
+    pub fn resolve_passage(&self, saved: &Quotation, revision: &str) -> Result<Resolved> {
+        let Source::Pdf { fragments } = &saved.target else {
             return Err(failure());
         };
-        let doc = self.model.document().ok_or_else(failure)?;
-        let selector = doc
-            .dynamic_cast_ref::<document::Selection>()
-            .ok_or_else(failure)?;
-        let text_doc = doc
-            .dynamic_cast_ref::<document::DocumentText>()
-            .ok_or_else(failure)?;
-        let mut resolved = Vec::new();
-        let mut updated_fragments = Vec::new();
-        let mut first = None;
+        let document = self.model.document().ok_or_else(failure)?;
+        let (mut found, mut regions) = (Vec::new(), Vec::new());
         let mut recovered = false;
         for fragment in fragments {
-            if fragment.page >= doc.n_pages() {
-                return Err(failure());
-            }
-            let page = doc.page(fragment.page).ok_or_else(failure)?;
-            let (width, height) = doc.page_size(fragment.page);
-            let in_bounds = fragment.points[0].max(fragment.points[2]) <= width
-                && fragment.points[1].max(fragment.points[3]) <= height;
-            let mut points = rectangle(fragment.points);
-            let mut selection_style = style(fragment.style);
-            let current = if in_bounds {
-                selector
-                    .selected_text(&page, selection_style, &mut points)
-                    .unwrap_or_default()
-            } else {
-                glib::GString::default()
-            };
-            let text = text_doc.text(&page).ok_or_else(failure)?;
-            let rc =
-                document::RenderContext::new(&page, 0, 1.0, document::RenderAnnotsFlags::empty());
-            let verified_context = if current.as_str() == fragment.quote {
-                let region = selector
-                    .selection_region(&rc, selection_style, &mut points)
-                    .ok_or_else(failure)?;
-                let layout = if unique_match(&text, &fragment.quote, "", "").is_none() {
-                    text_doc.text_layout(&page)
-                } else {
-                    None
-                };
-                let (prefix, suffix) = context(&text, &fragment.quote, &region, layout.as_deref());
-                prefix.ends_with(&fragment.prefix) && suffix.starts_with(&fragment.suffix)
-            } else {
-                false
-            };
-            if !verified_context {
-                let offset =
-                    unique_match(&text, &fragment.quote, &fragment.prefix, &fragment.suffix)
-                        .ok_or_else(failure)?;
-                let start = text[..offset].chars().count();
-                let end = start + fragment.quote.chars().count();
-                let layout = text_doc.text_layout(&page).ok_or_else(failure)?;
-                let a = layout.get(start).ok_or_else(failure)?;
-                let b = layout.get(end - 1).ok_or_else(failure)?;
-                points = document::Rectangle::from_coordinates(
-                    a.x1(),
-                    (a.y1() + a.y2()) / 2.0,
-                    b.x2(),
-                    (b.y1() + b.y2()) / 2.0,
-                );
-                selection_style = document::SelectionStyle::Glyph;
-                if selector
-                    .selected_text(&page, selection_style, &mut points)
-                    .as_deref()
-                    != Some(&fragment.quote)
-                {
-                    return Err(failure());
+            let page = PageText::open(&document, fragment.page)?;
+            let selected = match page.verify(fragment) {
+                Some(selected) => selected,
+                None => {
+                    recovered = true;
+                    page.find(fragment).ok_or_else(failure)?
                 }
-                recovered = true;
-            }
-            let rc =
-                document::RenderContext::new(&page, 0, 1.0, document::RenderAnnotsFlags::empty());
-            let region = selector
-                .selection_region(&rc, selection_style, &mut points)
-                .ok_or_else(failure)?;
-            let layout = if unique_match(&text, &fragment.quote, "", "").is_none() {
-                text_doc.text_layout(&page)
-            } else {
-                None
             };
-            let (prefix, suffix) = context(&text, &fragment.quote, &region, layout.as_deref());
-            updated_fragments.push(PdfFragment {
-                page: fragment.page,
-                points: [points.x1(), points.y1(), points.x2(), points.y2()],
-                style: match selection_style {
-                    document::SelectionStyle::Word => 1,
-                    document::SelectionStyle::Line => 2,
-                    _ => 0,
-                },
-                quote: fragment.quote.clone(),
-                prefix,
-                suffix,
-            });
-            let rectangles: Vec<_> = (0..region.num_rectangles())
-                .map(|i| {
-                    let r = region.rectangle(i);
-                    [
-                        f64::from(r.x()),
-                        f64::from(r.y()),
-                        f64::from(r.x() + r.width()),
-                        f64::from(r.y() + r.height()),
-                    ]
-                })
-                .collect();
-            if first.is_none() {
-                let first_rect = rectangles.first().ok_or_else(failure)?;
-                let bounds = rectangles.iter().fold(*first_rect, |b, r| {
-                    [
-                        b[0].min(r[0]),
-                        b[1].min(r[1]),
-                        b[2].max(r[2]),
-                        b[3].max(r[3]),
-                    ]
-                });
-                // Reveal the top of the ink in the current rotation. An arbitrary
-                // drag endpoint or page corner can place all selected text above
-                // the viewport, especially at 180 and 270 degrees.
-                let (x, y) = match self.model.rotation() {
-                    90 => (bounds[0], bounds[3]),
-                    180 => (bounds[2], bounds[3]),
-                    270 => (bounds[2], bounds[1]),
-                    _ => (bounds[0], bounds[1]),
-                };
-                first = Some(Locator {
-                    version: 1,
-                    anchor: Anchor::Pdf {
-                        page: fragment.page,
-                        x,
-                        y,
-                        viewport_y: 24.0,
-                    },
-                });
-            }
-            resolved.push((fragment.page, rectangles));
+            regions.push(Region::new(page.index, &selected));
+            found.push(page.fragment(selected));
         }
-        let first_fragment = updated_fragments.first().ok_or_else(failure)?;
-        let capture = Capture {
-            locator: Locator {
-                version: 1,
-                anchor: Anchor::Pdf {
-                    page: first_fragment.page,
-                    x: first_fragment.points[0],
-                    y: first_fragment.points[1],
-                    viewport_y: 24.0,
-                },
-            },
-            quotation: Quotation {
-                quote: passage.quote.clone(),
-                revision: revision.into(),
-                target: Target::Pdf {
-                    fragments: updated_fragments,
-                },
-            },
-        };
-        capture.quotation.validate(&capture.locator)?;
-        Ok(ResolvedPassage {
-            capture,
-            locator: first.ok_or_else(failure)?,
-            regions: resolved,
+        Ok(Resolved {
+            // The saved words stay as they are, also where pages were joined in
+            // another way. Only the reader replaces a quotation.
+            capture: capture(saved.quote.clone(), found, &regions, revision)?,
             recovered,
+            regions: Some(Passage {
+                place: regions
+                    .first()
+                    .and_then(|region| region.place(self.model.rotation()))
+                    .ok_or_else(failure)?,
+                regions,
+            }),
         })
     }
 
-    pub fn show_passage(self: &Rc<Self>, passage: ResolvedPassage) {
-        self.passage_regions.replace(passage.regions);
-        self.restore(Some(passage.locator));
-        self.passage_overlay.queue_draw();
+    pub fn show_passage(self: &Rc<Self>, resolved: Resolved) {
+        if let Some(passage) = resolved.regions {
+            self.passage_regions.replace(passage.regions);
+            self.passage_overlay.queue_draw();
+            self.go(passage.place);
+        }
     }
 
+    /// Lets go of what was selected or pointed out.
     pub fn clear_passage(&self) {
-        if !self.passage_regions.borrow().is_empty() {
-            self.passage_regions.borrow_mut().clear();
+        self.selection_available.set(false);
+        if !self.passage_regions.take().is_empty() {
             self.passage_overlay.queue_draw();
         }
     }
 
-    pub(super) fn wire_passage_overlay(self: &Rc<Self>) {
+    pub(super) fn wire_passages(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.passage_overlay
-            .set_draw_func(move |area, context, width, height| {
-                let Some(pdf) = weak.upgrade() else {
-                    return;
-                };
-                if pdf.passage_regions.borrow().is_empty() {
-                    return;
+            .set_draw_func(move |area, context, _, _| {
+                if let Some(pdf) = weak.upgrade() {
+                    pdf.draw_passage(&area.color(), context);
                 }
-                let color = area.color();
-                context.set_source_rgba(
-                    f64::from(color.red()),
-                    f64::from(color.green()),
-                    f64::from(color.blue()),
-                    0.3,
-                );
-                for (page, rectangles) in pdf.passage_regions.borrow().iter() {
-                    // The inverse mapping is public; sample one visible point on the
-                    // target page and apply Papers' scale/rotation to its line regions.
-                    let mut origin = None;
-                    'scan: for y in (0..height).step_by(24) {
-                        for x in [width / 2, width / 4, width * 3 / 4] {
-                            if let Some(point) = pdf
-                                .view
-                                .document_point_for_view_point(f64::from(x), f64::from(y))
-                                && point.page_index() == *page
-                            {
-                                origin = Some((x, y, point.point_on_page()));
-                                break 'scan;
-                            }
-                        }
-                    }
-                    let Some((x, y, origin)) = origin else {
-                        continue;
-                    };
-                    let convert = |dx: f64, dy: f64| {
-                        let dx = (dx - origin.x()) * pdf.model.scale();
-                        let dy = (dy - origin.y()) * pdf.model.scale();
-                        let (dx, dy) = match pdf.model.rotation() {
-                            90 => (-dy, dx),
-                            180 => (-dx, -dy),
-                            270 => (dy, -dx),
-                            _ => (dx, dy),
-                        };
-                        (f64::from(x) + dx, f64::from(y) + dy)
-                    };
-                    for r in rectangles {
-                        let (x1, y1) = convert(r[0], r[1]);
-                        let (x2, y2) = convert(r[2], r[3]);
-                        context.rectangle(x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs());
-                    }
-                }
-                let _ = context.fill();
             });
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
-        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        scroll.connect_scroll(move |_, _, _| {
-            if let Some(pdf) = weak.upgrade() {
+        self.view.connect_selection_changed(glib::clone!(
+            #[weak(rename_to = pdf)]
+            self,
+            move |view| {
                 pdf.clear_passage();
+                pdf.selection_available.set(view.has_selection());
+                pdf.emit(Event::Selection {
+                    available: view.has_selection(),
+                });
             }
-            glib::Propagation::Proceed
-        });
-        self.view.add_controller(scroll);
+        ));
+        // The wheel and the keyboard say that the reader moves on before
+        // anything scrolls, which can be a frame later or, at the end of the
+        // document, never. Papers' keyboard actions send no wheel events.
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        wheel.connect_scroll(glib::clone!(
+            #[weak(rename_to = pdf)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, _, _| {
+                pdf.moved();
+                glib::Propagation::Proceed
+            }
+        ));
+        self.view.add_controller(wheel);
+        self.view.connect_scroll(glib::clone!(
+            #[weak(rename_to = pdf)]
+            self,
+            #[upgrade_or]
+            false,
+            move |_, _, _| {
+                pdf.moved();
+                false
+            }
+        ));
         let weak = Rc::downgrade(self);
-        self.view.connect_selection_changed(move |_| {
+        self.view.connect_local("popup", false, move |values| {
+            let at = |index: usize| {
+                values
+                    .get(index)
+                    .and_then(|value| value.get::<f64>().ok())
+                    .unwrap_or(24.0) as i32
+            };
             if let Some(pdf) = weak.upgrade() {
-                pdf.clear_passage();
+                pdf.show_menu(at(2), at(3));
             }
+            None
         });
+    }
+
+    fn draw_passage(&self, color: &gtk::gdk::RGBA, context: &gtk::cairo::Context) {
+        context.set_source_rgba(
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+            0.3,
+        );
+        for region in self.passage_regions.borrow().iter() {
+            let Some(shown) = self.shown(region.page) else {
+                continue;
+            };
+            for line in &region.lines {
+                let (x1, y1) = self.view_point(shown, (line[0], line[1]));
+                let (x2, y2) = self.view_point(shown, (line[2], line[3]));
+                context.rectangle(x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs());
+            }
+        }
+        // A failure stays with the drawing context, which GTK reports.
+        let _ = context.fill();
+    }
+
+    fn show_menu(self: &Rc<Self>, x: i32, y: i32) {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let popover = gtk::Popover::builder().child(&column).build();
+        let item = |label: &str, enabled: bool, action: fn(&Pdf)| {
+            let button = gtk::Button::builder()
+                .label(label)
+                .sensitive(enabled)
+                .build();
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to = pdf)]
+                self,
+                #[weak]
+                popover,
+                move |_| {
+                    action(&pdf);
+                    popover.popdown();
+                }
+            ));
+            column.append(&button);
+        };
+        let selected = self.view.has_selection();
+        if self.is_upright() {
+            item(
+                "Save selected passage",
+                selected && self.selection_available.get(),
+                |pdf| pdf.emit(Event::Capture),
+            );
+        } else {
+            item("Rotate upright to select", true, |pdf| {
+                pdf.emit(Event::Capture)
+            });
+        }
+        item("Copy selected text", selected, |pdf| pdf.view.copy());
+        popover.set_parent(&self.view);
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x, y, 1, 1)));
+        popover.connect_closed(|popover| popover.unparent());
+        popover.popup();
     }
 }
 
@@ -456,7 +545,7 @@ mod tests {
         let selected =
             gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(200_000, 0, 2, 2));
         assert_eq!(
-            context(&text, "é", &selected, Some(&layout)),
+            context(&text, "é", &selected, || Some(&layout)),
             ("éx".repeat(64), "z".into())
         );
     }
@@ -468,14 +557,62 @@ mod tests {
         let selected =
             gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(4, 0, 4, 2));
         assert_eq!(
-            context(text, "αα", &selected, Some(&layout)),
+            context(text, "αα", &selected, || Some(&layout)),
             ("αα".into(), String::new())
         );
         let ambiguous =
             gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, 8, 2));
         assert_eq!(
-            context(text, "αα", &ambiguous, Some(&layout)),
+            context(text, "αα", &ambiguous, || Some(&layout)),
             (String::new(), String::new())
+        );
+    }
+
+    fn fragment(page: i32, quote: &str) -> PdfFragment {
+        PdfFragment {
+            page,
+            points: [0.0, 0.0, 10.0, 10.0],
+            style: 0,
+            quote: quote.into(),
+            prefix: String::new(),
+            suffix: String::new(),
+        }
+    }
+
+    #[test]
+    fn pages_are_joined_by_a_line_break_unless_they_end_in_space() {
+        assert_eq!(join(&[fragment(0, "one")]), "one");
+        assert_eq!(
+            join(&[
+                fragment(0, "one"),
+                fragment(1, "two "),
+                fragment(2, "three")
+            ]),
+            "one\ntwo three"
+        );
+    }
+
+    #[test]
+    fn a_saved_quotation_keeps_its_own_words_at_the_size_limit() {
+        // Saved before pages were joined by a line break, and exactly full.
+        let half = "x".repeat(MAX_QUOTE_BYTES / 2);
+        let fragments = vec![fragment(0, &half), fragment(1, &half)];
+        let regions = [Region {
+            page: 0,
+            lines: vec![[1.0, 2.0, 9.0, 8.0]],
+        }];
+        let saved = format!("{half}{half}");
+        let found = capture(saved.clone(), fragments, &regions, "").expect("valid quotation");
+        assert_eq!(found.quotation.quote, saved);
+        assert_eq!(
+            found.locator,
+            Place {
+                page: 0,
+                x: 1.0,
+                y: 2.0,
+                viewport_y: 24.0
+            }
+            .locator()
         );
     }
 }

@@ -1,3 +1,6 @@
+//! The PDF reader. Papers draws, selects and searches; this module turns that
+//! into the few things the shell needs and keeps every Papers type to itself.
+use super::surface::{Entry, Event, Matches, Resolved, Target};
 use gtk::{gio, glib, prelude::*};
 use papers_document::{self as document, prelude::*};
 use papers_view::{self as papers, prelude::*};
@@ -5,31 +8,48 @@ use readero::document::{Anchor, Locator, Mode, Settings};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
 };
+mod geometry;
+#[cfg(feature = "smoke")]
+mod inspect;
+mod links;
+mod loading;
 mod passages;
+mod position;
+mod search;
+use geometry::Place;
+pub use loading::{Document, Loading, Outcome};
+pub use passages::Passage;
+use position::Position;
+
+/// How much one step of zoom enlarges the page.
+const ZOOM_STEP: f64 = 1.2;
 
 pub struct Pdf {
-    pub view: papers::View,
-    pub model: papers::DocumentModel,
-    pub scroll: gtk::ScrolledWindow,
-    pub widget: gtk::Overlay,
+    view: papers::View,
+    model: papers::DocumentModel,
+    scroll: gtk::ScrolledWindow,
+    widget: gtk::Overlay,
+    position: Position,
+    search: papers::SearchContext,
+    searching: Cell<bool>,
+    contents: RefCell<Vec<document::Link>>,
     passage_overlay: gtk::DrawingArea,
-    passage_regions: RefCell<Vec<(i32, Vec<[f64; 4]>)>>,
-    pub search: papers::SearchContext,
-    restoring: Cell<bool>,
-    restore_serial: Cell<u64>,
-    last_stable: RefCell<Option<Locator>>,
-    changed: Rc<dyn Fn(Locator, String)>,
+    passage_regions: RefCell<Vec<passages::Region>>,
+    selection_available: Cell<bool>,
+    on_event: Box<dyn Fn(Event)>,
     // AnnotationsContext borrows this context; keep it alive through view disposal.
     _undo: papers::UndoContext,
 }
+
 impl Pdf {
     pub fn new(
-        doc: &document::Document,
+        document: &Document,
         settings: &Settings,
-        changed: impl Fn(Locator, String) + 'static,
+        locator: Option<&Locator>,
+        on_event: impl Fn(Event) + 'static,
     ) -> Rc<Self> {
+        let document = &document.0;
         // Papers 50 requires all four model/context objects before first display.
         let annotations: papers::AnnotationModel = glib::Object::new();
         let model: papers::DocumentModel = glib::Object::builder()
@@ -45,11 +65,10 @@ impl Pdf {
         view.set_model(&model);
         view.set_annotations_context(&context);
         view.set_search_context(&search);
+        // This also bounds how far Papers lets a page be enlarged.
         view.set_page_cache_size(64 * 1024 * 1024);
         view.set_allow_links_change_zoom(false);
         model.set_page_layout(papers::PageLayout::Single);
-        model.set_min_scale(0.25);
-        model.set_max_scale(5.0);
         let scroll = gtk::ScrolledWindow::builder()
             .hexpand(true)
             .vexpand(true)
@@ -67,71 +86,40 @@ impl Pdf {
             model,
             scroll,
             widget,
+            position: Position::default(),
+            search,
+            searching: Cell::new(false),
+            contents: RefCell::new(Vec::new()),
             passage_overlay,
             passage_regions: RefCell::new(Vec::new()),
-            search,
-            restoring: Cell::new(true),
-            restore_serial: Cell::new(0),
-            last_stable: RefCell::new(None),
-            changed: Rc::new(changed),
+            selection_available: Cell::new(false),
+            on_event: Box::new(on_event),
             _undo: undo,
         });
+        // Papers sets its limits of scale by the document.
+        pdf.model.set_document(Some(document));
         pdf.configure(settings);
-        pdf.model.set_document(Some(doc));
-        pdf.wire_passage_overlay();
-        for adjustment in [pdf.scroll.vadjustment(), pdf.scroll.hadjustment()] {
-            let weak = Rc::downgrade(&pdf);
-            adjustment.connect_value_changed(move |_| {
-                if let Some(pdf) = weak.upgrade() {
-                    pdf.emit_position();
-                    pdf.passage_overlay.queue_draw();
-                }
-            });
-        }
-        let weak = Rc::downgrade(&pdf);
-        pdf.model.connect_page_changed(move |_, _, page| {
-            // Papers can announce the new page before its view is allocated.
-            // In paged mode the scroll adjustment may stay at zero, so there
-            // need not be a later scroll event to correct the old page's anchor.
-            if let Some(pdf) = weak.upgrade()
-                && !pdf.is_restoring()
-            {
-                if !pdf.model.is_continuous() {
-                    // Save/bookmark/settings can run before the next frame.
-                    // Retain the announced page now; refine its coordinates
-                    // after allocation instead of reusing the preceding page.
-                    let locator = Locator {
-                        version: 1,
-                        anchor: Anchor::Pdf {
-                            page,
-                            x: 0.0,
-                            y: 0.0,
-                            viewport_y: 0.0,
-                        },
-                    };
-                    pdf.last_stable.replace(Some(locator.clone()));
-                    (pdf.changed)(locator, pdf.position_label());
-                }
-                let serial = pdf.restore_serial.get();
-                let weak = Rc::downgrade(&pdf);
-                let after_layout = Cell::new(false);
-                pdf.view.add_tick_callback(move |_, _| {
-                    // Ticks precede allocation; sample on the following frame.
-                    if !after_layout.replace(true) {
-                        return glib::ControlFlow::Continue;
-                    }
-                    if let Some(pdf) = weak.upgrade()
-                        && pdf.restore_serial.get() == serial
-                    {
-                        pdf.emit_position();
-                    }
-                    glib::ControlFlow::Break
-                });
-            }
-        });
+        pdf.position.start_at(
+            locator
+                .and_then(|locator| pdf.place_at(locator))
+                .unwrap_or_else(|| pdf.top_of(0)),
+        );
+        pdf.wire_position();
+        pdf.wire_links(document);
+        pdf.wire_search();
+        pdf.wire_passages();
         pdf
     }
-    pub fn configure(&self, settings: &Settings) {
+
+    pub fn widget(&self) -> &gtk::Widget {
+        self.widget.upcast_ref()
+    }
+
+    pub fn apply(self: &Rc<Self>, settings: &Settings) {
+        self.keep_place(|| self.configure(settings));
+    }
+
+    fn configure(&self, settings: &Settings) {
         self.model.set_continuous(settings.mode == Mode::Scroll);
         self.model.set_rotation(settings.rotation);
         self.model
@@ -144,188 +132,78 @@ impl Pdf {
             self.model.set_scale(settings.pdf_scale);
         }
     }
-    pub fn settings(self: &Rc<Self>, settings: &Settings) {
-        let locator = self.stable_location();
-        self.restoring.set(true);
-        self.configure(settings);
-        self.restore(locator);
+
+    /// The scale one step closer to the page, or farther from it.
+    pub fn zoomed(&self, closer: bool) -> f64 {
+        self.model.scale() * if closer { ZOOM_STEP } else { ZOOM_STEP.recip() }
     }
-    pub fn location(&self) -> Option<Locator> {
-        let x = f64::from(self.view.width()) / 2.0;
-        // A point near the top of the reading surface represents the passage.
-        for y in [24.0, 48.0, 96.0, 160.0, 0.0] {
-            if let Some(point) = self.view.document_point_for_view_point(x, y) {
-                let position = point.point_on_page();
-                return Some(Locator {
-                    version: 1,
-                    anchor: Anchor::Pdf {
-                        page: point.page_index(),
-                        x: position.x().max(0.0),
-                        y: position.y().max(0.0),
-                        viewport_y: y,
-                    },
-                });
-            }
-        }
-        // The viewport can lie entirely in the gutter of a mixed-size PDF.
-        // Keep the last readable passage instead of inventing a page origin.
-        None
-    }
-    pub fn restore(self: &Rc<Self>, locator: Option<Locator>) {
-        let mut locator = locator;
-        if let Some(Locator {
-            anchor: Anchor::Pdf { page, x, y, .. },
-            ..
-        }) = locator.as_mut()
-            && let Some(document) = self.model.document()
-        {
-            *page = (*page).min(document.n_pages() - 1).max(0);
-            let (width, height) = document.page_size(*page);
-            *x = x.min(width);
-            *y = y.min(height);
-        }
-        self.restoring.set(true);
-        if locator.is_some() {
-            self.last_stable.replace(locator.clone());
-        }
-        let serial = self.restore_serial.get() + 1;
-        self.restore_serial.set(serial);
-        let weak = Rc::downgrade(self);
-        // Native page extents are available after allocation. A second settled
-        // frame applies the viewport offset and releases location publication.
-        glib::timeout_add_local_once(Duration::from_millis(80), move || {
-            let Some(pdf) = weak.upgrade() else {
-                return;
-            };
-            if pdf.restore_serial.get() != serial {
-                return;
-            }
-            let offset = if let Some(Locator {
-                anchor:
-                    Anchor::Pdf {
-                        page,
-                        x,
-                        y,
-                        viewport_y,
-                    },
-                ..
-            }) = locator
-            {
-                let page = page.min(pdf.pages() - 1).max(0);
-                // The saved point is at the viewport's horizontal center.
-                // Apply that offset before Papers clamps the destination at
-                // the page edge, accounting for the current rotation.
-                let center = f64::from(pdf.view.width()) / (2.0 * pdf.model.scale());
-                let (left, top) = match pdf.model.rotation() {
-                    90 => (x, y + center),
-                    180 => (x + center, y),
-                    270 => (x, y - center),
-                    _ => (x - center, y),
-                };
-                let dest = document::LinkDest::new_xyz(page, left, top, 0.0, true, true, false);
-                let link = document::Link::new(
-                    Some("Reading position"),
-                    &document::LinkAction::new_dest(&dest),
-                );
-                pdf.view.handle_link(&link);
-                viewport_y
-            } else {
-                0.0
-            };
-            let weak = Rc::downgrade(&pdf);
-            glib::timeout_add_local_once(Duration::from_millis(80), move || {
-                let Some(pdf) = weak.upgrade() else {
-                    return;
-                };
-                if pdf.restore_serial.get() != serial {
-                    return;
+
+    pub fn goto(self: &Rc<Self>, target: &Target) {
+        match target {
+            Target::Place(locator) => {
+                if let Some(place) = self.place_at(locator) {
+                    self.go(place);
                 }
-                let adjustment = pdf.scroll.vadjustment();
-                adjustment.set_value((adjustment.value() - offset).max(adjustment.lower()));
-                pdf.restoring.set(false);
-                // Fit/rotation may clamp alignment at a page edge. The intended
-                // passage is still the anchor until the reader moves again.
-                let stable = pdf.last_stable.borrow().clone();
-                if let Some(locator) = stable {
-                    (pdf.changed)(locator, pdf.position_label());
-                } else {
-                    pdf.emit_position();
-                }
-            });
-        });
-    }
-    fn emit_position(&self) {
-        if !self.restoring.get()
-            && let Some(locator) = self.location()
-            // During a paged transition, adjustment signals may still sample
-            // the old allocation. They must not overwrite the announced page.
-            && (self.model.is_continuous()
-                || matches!(&locator.anchor, Anchor::Pdf { page, .. } if *page == self.model.page()))
-        {
-            self.last_stable.replace(Some(locator.clone()));
-            (self.changed)(locator, self.position_label());
+            }
+            Target::Entry(index) => self.goto_entry(*index),
+            Target::Match(index) => self.goto_match(*index),
+            // Addresses are for documents that have files.
+            Target::Href(_) => {}
         }
     }
-    pub fn stable_location(&self) -> Option<Locator> {
-        self.last_stable
-            .borrow()
-            .clone()
-            .or_else(|| self.location())
+
+    pub fn turn(self: &Rc<Self>, next: bool) {
+        let page = self.page() + if next { 1 } else { -1 };
+        if (0..self.pages()).contains(&page) {
+            self.go(self.top_of(page));
+        }
     }
-    pub fn is_restoring(&self) -> bool {
-        self.restoring.get()
+
+    /// The page with this label, or else with this number.
+    pub fn page_named(&self, label: &str) -> Option<Target> {
+        let page = self.model.document()?.find_page_by_label(label.trim())?;
+        Some(Target::Place(self.top_of(page).locator()))
     }
-    pub fn pages(&self) -> i32 {
+
+    fn pages(&self) -> i32 {
         self.model.document().map_or(0, |doc| doc.n_pages())
     }
-    pub fn position_label(&self) -> String {
-        let label = self
-            .model
+
+    fn page_label(&self, page: i32) -> String {
+        self.model
             .document()
-            .and_then(|doc| doc.page_label(self.model.page()))
-            .map(|x| x.to_string())
-            .unwrap_or_else(|| (self.model.page() + 1).to_string());
-        format!("Page {label} of {}", self.pages())
+            .and_then(|document| document.page_label(page))
+            .map_or_else(|| (page + 1).to_string(), Into::into)
     }
-    pub fn next(&self) {
-        self.view.next_page();
+
+    fn position_label(&self) -> String {
+        format!("Page {} of {}", self.page_label(self.page()), self.pages())
     }
-    pub fn previous(&self) {
-        self.view.previous_page();
+
+    /// Papers takes selections on an upright page only.
+    pub fn is_upright(&self) -> bool {
+        self.model.rotation() == 0
     }
-    pub fn goto_page(&self, label: &str) {
-        self.model.set_page_by_label(label);
+
+    /// Turns selecting with the keyboard on or off, and says which it now is.
+    pub fn toggle_caret(&self) -> bool {
+        let enabled = !self.view.is_caret_navigation_enabled();
+        self.view.set_caret_navigation_enabled(enabled);
+        enabled
     }
-    pub fn find(&self, query: &str) {
-        if query.is_empty() && self.search.is_active() {
-            self.search.release();
-        } else if !query.is_empty() && !self.search.is_active() {
-            self.search.activate();
-        }
-        self.search.set_search_term(query);
-    }
-    pub fn cancel(&self) {
-        self.restoring.set(true);
+
+    pub fn close(&self) {
         if self.search.is_active() {
             self.search.release();
         }
     }
-}
 
-pub fn load(
-    path: &std::path::Path,
-    finished: impl Fn(Result<document::Document, glib::Error>, bool) + 'static,
-) -> papers::JobLoad {
-    let job = papers::JobLoad::new();
-    job.set_uri(gio::File::for_path(path).uri().as_str());
-    job.connect_finished(move |job| {
-        let result = job.is_succeeded().and_then(|()| {
-            job.loaded_document().ok_or_else(|| {
-                glib::Error::new(gio::IOErrorEnum::Failed, "The PDF could not be opened.")
-            })
-        });
-        finished(result, job.password().is_some());
-    });
-    job.scheduler_push_job(papers::JobPriority::PriorityUrgent);
-    job
+    fn moved(&self) {
+        self.clear_passage();
+        self.emit(Event::Moved);
+    }
+
+    fn emit(&self, event: Event) {
+        (self.on_event)(event);
+    }
 }

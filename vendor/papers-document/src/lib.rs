@@ -17,6 +17,7 @@ mod auto;
 
 mod document_backend_info;
 mod document_point;
+mod find_rectangle;
 mod inktime;
 mod path;
 mod point;

@@ -258,6 +258,9 @@ impl Shell {
             checks[format!("{mode}_retired_buffer_rejects_delivery")] =
                 json!(old.text(&old.start_iter(), &old.end_iter(), true) == before);
             self.open(record.path.clone());
+            if let Ok(password) = std::env::var("READERO_SMOKE_PASSWORD") {
+                self.unlock_fixture(&password).await;
+            }
             self.wait_ready().await;
             self.wait_notebook().await;
             clipboard.set_text("");

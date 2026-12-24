@@ -106,9 +106,12 @@ impl Shell {
                     .map(|f| &f.quote)
                     .eq(old_fragments.iter().map(|f| &f.quote))
             );
-            checks["pdf_recovery_fallback_uses_unrotated_selection_endpoint"] = json!(
-                matches!(recovered.locator.anchor, Anchor::Pdf { page, x, y, .. }
-                if page == fragments[0].page && x == fragments[0].points[0] && y == fragments[0].points[1])
+            // Found while the page was turned, but saved as the top of the words
+            // upright, where the selection had put it in the first place.
+            checks["pdf_recovery_fallback_is_the_upright_top_of_the_words"] = json!(
+                matches!((&recovered.locator.anchor, &original.locator.anchor),
+                    (Anchor::Pdf { page, x, y, .. }, Anchor::Pdf { page: first, x: left, y: top, .. })
+                    if page == first && (x - left).abs() < 2.0 && (y - top).abs() < 2.0)
             );
             self.change_settings(|s| *s = settings);
             settle(350).await;
