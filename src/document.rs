@@ -98,6 +98,11 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// The least and the most of each measure.
+    pub const FONT_SIZE: (f64, f64) = (14.0, 32.0);
+    pub const LINE_HEIGHT: (f64, f64) = (1.2, 2.2);
+    pub const WIDTH: (u32, u32) = (480, 1100);
+
     pub fn for_format(format: Format) -> Self {
         Self {
             mode: if format == Format::Epub {
@@ -109,9 +114,11 @@ impl Settings {
         }
     }
     pub fn normalize(&mut self) {
-        self.font_size = self.font_size.clamp(14.0, 32.0);
-        self.line_height = self.line_height.clamp(1.2, 2.2);
-        self.width = self.width.clamp(480, 1100);
+        self.font_size = self.font_size.clamp(Self::FONT_SIZE.0, Self::FONT_SIZE.1);
+        self.line_height = self
+            .line_height
+            .clamp(Self::LINE_HEIGHT.0, Self::LINE_HEIGHT.1);
+        self.width = self.width.clamp(Self::WIDTH.0, Self::WIDTH.1);
         // A poster that fits the window is already smaller than a quarter. How
         // far a page can be enlarged depends on its size, which Papers limits.
         self.pdf_scale = self.pdf_scale.clamp(0.05, 50.0);

@@ -43,6 +43,7 @@ export class Surface {
     this.#send = send;
     this.#inspector = new ImageInspector(root);
     this.#passages = new Passages(publication, revision, send);
+    window.addEventListener("focus", () => this.#takeKeys());
   }
 
   /** Shows the publication for the first time, at a saved place if there is
@@ -176,6 +177,16 @@ export class Surface {
       locator,
       changed,
     );
+    this.#takeKeys();
+  }
+  /** The keys are for the text, unless something else in the page has them. */
+  #takeKeys() {
+    if (
+      !this.#disposed &&
+      document.hasFocus() &&
+      document.activeElement === document.body
+    )
+      this.#view?.focus();
   }
   #appearance() {
     document.documentElement.dataset.palette = this.#settings.palette;

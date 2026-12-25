@@ -1,3 +1,4 @@
+//! Saving the place and the appearance while reading goes on.
 use super::*;
 
 impl Shell {
@@ -21,6 +22,7 @@ impl Shell {
         self.label("position_label").set_text(label);
         self.notebook_location();
         if changed {
+            self.sidebar.stop_waiting();
             self.schedule_save();
         }
     }
@@ -73,21 +75,20 @@ impl Shell {
             .borrow_mut()
             .as_mut()
             .is_some_and(|record| self.reading_state.reconcile(record));
-        if changed && self.sidebar_kind() == navigation::BOOKMARKS {
-            self.show_bookmarks();
-        }
         let status = self.reading_state.status();
+        // Reading can have failed as long as the storage could not be used.
+        let works = status.error.is_none();
+        if changed || works && !self.sidebar.has_bookmarks() {
+            self.load_bookmarks();
+        }
+        if works && self.home.is_outdated() {
+            self.load_recents();
+        }
         if let Some(error) = status.error {
             self.storage_error(&error);
         } else if !status.pending {
             self.object::<adw::Banner>("save_banner")
                 .set_revealed(false);
         }
-    }
-
-    pub(super) fn storage_error(&self, message: &str) {
-        let banner: adw::Banner = self.object("save_banner");
-        banner.set_title(&format!("Changes are not being saved. {message}"));
-        banner.set_revealed(true);
     }
 }

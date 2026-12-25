@@ -15,6 +15,7 @@ parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--stress', action='store_true')
 modes = parser.add_mutually_exclusive_group()
 modes.add_argument('--passages-only', action='store_true', help='Run source selection and notebook connection integration')
+modes.add_argument('--commands-only', action='store_true', help='Use keys, menus and a dropped file; needs a private X display')
 modes.add_argument('--pdf-only', action='store_true', help='Run the PDF reader checks; needs the structured.pdf fixture')
 modes.add_argument('--notebook-only', action='store_true', help='Run the focused notebook integration flow')
 modes.add_argument('--startup-only', action='store_true', help='Open, snapshot, and close for repeated startup qualification')
@@ -25,7 +26,7 @@ parser.add_argument('--rapid', type=Path)
 parser.add_argument('--storage-failure', action='store_true')
 parser.add_argument('--wayland', action='store_true')
 args = parser.parse_args()
-focused = args.pdf_only or args.notebook_only or args.passages_only or args.startup_only or args.startup_recovery
+focused = args.commands_only or args.pdf_only or args.notebook_only or args.passages_only or args.startup_only or args.startup_recovery
 args.output.mkdir(parents=True, exist_ok=True)
 if (args.output / 'report.json').exists():
     parser.error('Use a fresh output directory so evidence cannot be stale.')
@@ -46,6 +47,8 @@ if args.stress:
     env['READERO_SMOKE_STRESS'] = '1'
 if args.passages_only:
     env['READERO_SMOKE_PASSAGES'] = '1'
+if args.commands_only:
+    env['READERO_SMOKE_COMMANDS'] = '1'
 if args.pdf_only:
     env['READERO_SMOKE_PDF'] = '1'
 if args.notebook_only:
@@ -62,15 +65,17 @@ if args.storage_failure:
     env['READERO_SMOKE_UNSAVED'] = '1'
 command = ['dbus-run-session', '--', str(args.binary.resolve())]
 if args.wayland:
+    if args.commands_only:
+        parser.error('--commands-only sends input and runs on a private display only.')
     env['GDK_BACKEND'] = 'wayland'
     env.pop('READERO_SMOKE_PRIVATE_X11', None)
 else:
     env.update(GDK_BACKEND='x11', GSK_RENDERER='cairo', READERO_SMOKE_PRIVATE_X11='1')
-    if args.passages_only and args.file.suffix.lower() != '.pdf':
+    if args.commands_only or (args.passages_only and args.file.suffix.lower() != '.pdf'):
         try:
             import Xlib  # Trusted publication-link key input on private Xvfb.
         except ImportError:
-            parser.error('The Xvfb passage flow requires python3-xlib.')
+            parser.error('This Xvfb flow requires python3-xlib.')
     command = ['xvfb-run', '-a', *command]
 def run_application(environment, directory):
     with (directory / 'native.log').open('w') as log:
@@ -87,7 +92,9 @@ def run_application(environment, directory):
                 process.wait()
             sys.exit('FAIL: native flow timed out; inspect the local log.')
     report_path = directory / 'report.json'
-    if returncode or not report_path.exists():
+    if returncode:
+        sys.exit(f'FAIL: native app ended with {returncode}; inspect the local log.')
+    if not report_path.exists():
         sys.exit('FAIL: native app did not produce a complete report.')
     return json.loads(report_path.read_text())
 
@@ -129,6 +136,9 @@ if stress:
     checks['bounded_chapter_frames'] = max(item['tall'] for item in stress) <= 5
 log = (args.output / 'native.log').read_text()
 checks['no_native_criticals'] = '-CRITICAL **' not in log and 'panicked at' not in log
+if args.commands_only:
+    checks['command_checks_completed'] = bool(report.get('commands'))
+    checks.update({key: value is True for key, value in report.get('commands', {}).items()})
 if args.pdf_only:
     checks['pdf_checks_completed'] = bool(report.get('pdf'))
     checks.update({key: value is True for key, value in report.get('pdf', {}).items()})

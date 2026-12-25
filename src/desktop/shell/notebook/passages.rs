@@ -501,23 +501,22 @@ impl Shell {
                 Ok(Some(resolved)) => resolved,
                 Ok(None) => return s.passage_needs_relink(saved),
                 Err(error) => {
-                    return s
-                        .action_error("Could not open this passage. Please try again.", &error);
+                    return s.action_error("Could not open this passage. Please try again.", error);
                 }
             };
             let recovered = resolved.recovered;
             if !s.accept_resolved_passage(&saved, &resolved.capture, recovered) {
                 return;
             }
-            // Before the passage is shown: remembering a place also lets go of
-            // whatever is pointed out.
-            if let Some(current) = s.record_for_save().and_then(|r| r.locator) {
-                s.push_history(current);
+            // Before the passage is shown: this also lets go of whatever is
+            // pointed out.
+            if !s.prepare_navigation() {
+                return;
             }
+            s.remember_place();
             if let Some(surface) = s.surface.borrow().as_ref() {
                 surface.show(resolved);
             }
-            s.sync_controls();
             if recovered {
                 s.toast("Passage recovered from its quotation");
             }
@@ -540,7 +539,7 @@ impl Shell {
         {
             self.action_error(
                 "Could not open this passage. Please try again.",
-                &Error::Invalid("The reader returned a different quotation.".into()),
+                "The reader returned a different quotation.",
             );
             return false;
         }

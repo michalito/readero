@@ -327,25 +327,22 @@ Worked example 1:
                     if page == *expected)
             );
         }
-        self.history(false);
+        self.step_history(false);
         settle(800).await;
         checks["notebook_reference_has_back_history"] =
             json!(self.record_for_save().and_then(|r| r.locator) == before);
-        self.show_search();
-        self.entry().set_text("reading");
+        self.run("find");
+        self.sidebar.entry().set_text("reading");
         settle(900).await;
-        self.next_search_result(true);
+        self.run("next-match");
         settle(400).await;
         let page_before_close = match self.surface.borrow().as_ref() {
             Some(Surface::Pdf(pdf)) => pdf.model().page(),
             _ => -1,
         };
-        // Clearing via the search entry keeps keyboard focus in the sidebar;
-        // deleting a programmatically focused result row is a different action.
-        self.entry().grab_focus();
-        self.entry().set_text("");
-        self.search("");
-        self.sidebar().set_reveal_child(false);
+        checks["notebook_match_leaves_the_focus_alone"] = json!(self.sidebar.has_focus());
+        self.sidebar.end_search();
+        self.show_sidebar(false);
         checks["notebook_closing_sidebar_returns_focus"] = json!(
             gtk::prelude::RootExt::focus(&self.window).as_ref()
                 == Some(self.button("sidebar_button").upcast_ref())

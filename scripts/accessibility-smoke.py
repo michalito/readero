@@ -46,6 +46,22 @@ def named(node, label, depth=0, exact=False):
     return None
 
 
+def listed(node, label, depth=0):
+    """The row of a list with this name, not the text in it."""
+    if node is None or depth > 30:
+        return None
+    try:
+        if node.get_role() == Atspi.Role.LIST_ITEM and node.get_name() == label:
+            return node
+        for index in range(node.get_child_count()):
+            found = listed(node.get_child_at_index(index), label, depth + 1)
+            if found is not None:
+                return found
+    except GLib.Error:
+        pass
+    return None
+
+
 def text_node(node, phrase, depth=0):
     if node is None or depth > 30:
         return None
@@ -189,6 +205,16 @@ try:
                 'appearance_named': any(name == 'Reading appearance' for _, name, _ in rows),
                 'scope': 'AT-SPI tree inspection only; not an Orca usability session',
             }
+            activate(named(reader, 'Contents and bookmarks'))
+            entry = wait_for(lambda: listed(reader, 'Read the details'))
+            checks['contents_entry_named_and_actionable'] = bool(entry and entry.is_action()
+                and entry.get_action_iface().get_n_actions() == 1
+                and entry.get_action_iface().do_action(0))
+            checks['contents_entry_leads_there'] = bool(wait_for(lambda:
+                (back := named(reader, 'Back to previous passage')) and
+                back.get_state_set().contains(Atspi.StateType.SENSITIVE)))
+            activate(named(reader, 'Back to previous passage'))
+            activate(named(reader, 'Contents and bookmarks'))
             notebook = named(reader, 'Notebook')
             checks['notebook_control_named_and_actionable'] = bool(notebook and notebook.is_action()
                 and notebook.get_action_iface().do_action(0))
@@ -237,16 +263,16 @@ try:
                 and not quote.get_state_set().contains(Atspi.StateType.EDITABLE))
             key('Escape')
             checks['connection_action_accessible'] = activate(named(reader, 'Connect this passage to notes'))
-            time.sleep(.2)
+            connect = wait_for(lambda: named(reader, 'Connect notes', exact=True))
             checks['notebook_selection_accessible'] = editor.get_text_iface().add_selection(3, 13)
-            checks['connect_selected_notes_accessible'] = activate(named(reader, 'Connect notes'))
-            time.sleep(.3)
-            connected_source = named(reader, 'Open connected passage: Good reading starts — ')
+            checks['connect_selected_notes_accessible'] = activate(connect)
+            connected_source = wait_for(lambda:
+                named(reader, 'Open connected passage: Good reading starts — '))
             checks['connected_source_name_and_location_exposed'] = bool(connected_source and
                 connected_source.get_name().split(' — ', 1)[1].strip())
             checks['connected_section_navigation_accessible'] = activate(connected_source)
-            time.sleep(.5)
-            checks['connection_removal_accessible'] = activate(named(reader, 'Remove connection; keep notes and passage'))
+            checks['connection_removal_accessible'] = activate(wait_for(lambda:
+                named(reader, 'Remove connection; keep notes and passage')))
             time.sleep(.3)
             if args.orca:
                 checks['orca_running'] = orca.poll() is None and speech.poll() is None

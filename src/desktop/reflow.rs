@@ -404,6 +404,17 @@ impl Reflow {
         });
         let selected = Rc::clone(&selection);
         view.connect_context_menu(move |_, menu, _| {
+            // WebKit offers what a browser does. Reloading would end the reader.
+            for item in menu.items() {
+                if !matches!(
+                    item.stock_action(),
+                    webkit::ContextMenuAction::Copy
+                        | webkit::ContextMenuAction::CopyImageToClipboard
+                        | webkit::ContextMenuAction::InspectElement
+                ) {
+                    menu.remove(&item);
+                }
+            }
             let save = gio::SimpleAction::new("save-selection", None);
             save.set_enabled(selected.available.get());
             let on_event = Rc::clone(&on_menu);

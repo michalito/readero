@@ -4,6 +4,24 @@ const yieldTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 const blocks =
   "p,div,li,dt,dd,blockquote,h1,h2,h3,h4,h5,h6,pre,td,th,figcaption";
 
+/** The match with a few words around it. Words are kept whole, unless there is
+ * no space to cut at. */
+function excerpt(text, start, end) {
+  const from = Math.max(0, start - 32);
+  const to = Math.min(text.length, end + 72);
+  let before = text.slice(from, start);
+  let after = text.slice(end, to);
+  if (from > 0) {
+    const whole = (text[from - 1] + before).match(/^\S*\s(.*)$/su);
+    before = `…${whole ? whole[1] : before.replace(/^[\uDC00-\uDFFF]/, "")}`;
+  }
+  if (to < text.length) {
+    const whole = (after + text[to]).match(/^(.*)\s/su);
+    after = `${whole ? whole[1] : after.replace(/[\uD800-\uDBFF]$/, "")}…`;
+  }
+  return (before + text.slice(start, end) + after).replace(/\s+/g, " ").trim();
+}
+
 /** Search a chapter's text stream, retaining UTF-16 offsets into the DOM. */
 export async function searchRanges(
   doc,
@@ -70,10 +88,7 @@ export async function searchRanges(
     range.setEnd(...pointAt(match.index + match[0].length, true));
     results.push({
       range,
-      label: text
-        .slice(Math.max(0, match.index - 32), matcher.lastIndex + 72)
-        .replace(/\s+/g, " ")
-        .trim(),
+      label: excerpt(text, match.index, matcher.lastIndex),
     });
   }
   return results;

@@ -36,6 +36,9 @@ export class Paged extends EventTarget {
   contents() {
     return this.element.getContents().map(({ index, doc }) => ({ index, doc }));
   }
+  focus() {
+    this.contents()[0]?.doc.defaultView.focus();
+  }
   next() {
     return this.element.next();
   }
