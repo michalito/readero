@@ -58,10 +58,10 @@ Override `CARGO_TARGET_DIR` or `DIST_DIR` to relocate build products or packages
 - Use contents, whole-document search, bookmarks, and Back/Forward for intentional jumps.
 - Keep a plain-text notebook beside each document, with named links back to saved passages.
 - Adjust reflowable text, width, line spacing, and light/warm/dark reading palettes. PDFs retain their original page colors and offer zoom, fit, and rotation.
-- Focus (`F9`) hides reading controls; fullscreen (`F11`) is independent. Escape brings controls back.
+- Focus (`F9`) hides reading controls; fullscreen (`F11`) is independent. Escape closes one thing at a time: a picture, the search or the sidebar, then Focus.
 - Inspect an EPUB/Markdown illustration by clicking it or focusing it and pressing Enter. Escape closes the image first and returns focus. Code and tables have keyboard scrolling when oversized.
 
-Useful shortcuts: `Ctrl+O` Open, `Ctrl+F` Search, `Ctrl+G` / `Ctrl+Shift+G` next/previous result, `Ctrl+D` Bookmark, `Ctrl+Shift+N` Notebook, `Ctrl+Shift+S` Save selected passage, `F7` keyboard text selection, `Ctrl+L` PDF page, `Alt+Left/Right` Back/Forward, `F8` sidebar. The menu includes a shortcut reference.
+Useful shortcuts: `Ctrl+O` Open, `Ctrl+F` Search, `Ctrl+G` / `Ctrl+Shift+G` next/previous result, `Ctrl+D` Bookmark, `Ctrl+Shift+N` Notebook, `Ctrl+Shift+S` Save selected passage, `F7` keyboard text selection, `Ctrl+L` PDF page, `Alt+Left/Right` Back/Forward, `F8` sidebar, `Ctrl++` / `Ctrl+-` / `Ctrl+0` size of the page or text, `F10` menu, `Ctrl+W` Close. `Ctrl+?` shows all of them. They also work while the keyboard is set to another layout, such as Greek, that has a Latin one beside it.
 
 Progress, bookmarks, and notebooks live in `$XDG_DATA_HOME/readero/reading.sqlite3` (normally `~/.local/share/readero/reading.sqlite3`). `READERO_DATA_DIR` selects an alternate directory for testing. On Unix, Readero restricts this directory and database to the current user before opening them. Close the app before backing up the database. Original documents are never edited or imported into a managed library. Remove from recents preserves bookmarks and notebooks. Locate reconnects a moved file.
 
@@ -115,7 +115,7 @@ highlights remain future features. See the [notebook design](docs/NOTEBOOK.md) a
 
 ## Build
 
-`make doctor` checks Rust against `Cargo.toml` (currently 1.98) and the native library minimums: GTK 4.14, libadwaita 1.5, WebKitGTK 2.42, Papers View 49, and SQLite 3.34.1. To build without installing, use `make build`; `make run` builds and opens the app. The equivalent manual setup is:
+`make doctor` checks Rust against `Cargo.toml` (currently 1.98) and the native library minimums: GTK 4.14, libadwaita 1.8, WebKitGTK 2.42, Papers View 49, and SQLite 3.34.1. To build without installing, use `make build`; `make run` builds and opens the app. The equivalent manual setup is:
 
 ```sh
 sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
@@ -165,6 +165,12 @@ For the protected-PDF flow, install the test-only Python `pypdf` dependency, the
 Add `--pdf-only` with the generated `structured.pdf` for the PDF reader: places
 through resizing, turning and slow starts, links, contents, search and passages,
 read from the rendered window.
+
+Add `--commands-only` to use the window as a reader does: with real keys under a
+Latin and a Greek layout, menus, clicks and a dropped file. It checks the shortcuts,
+the order in which Escape closes things, search, Home and failed openings. It sends
+input to a private display only, and needs `python3-xlib`, `setxkbmap` and Python GI
+with GTK 4.
 
 Add `--notebook-only` for the focused notebook flow, including a second process
 that verifies saved text, selection, and passage references after restart.

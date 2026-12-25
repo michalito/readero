@@ -17,6 +17,7 @@ const SVG = "http://www.w3.org/2000/svg";
  *   how the text looks around the passage being read.
  * - `position()` is that passage, as `{ index, range, fraction }`.
  * - `contents()` lists the chapters on display as `{ index, doc }`.
+ * - `focus()` gives it the keys that scroll or turn a page.
  * - "moving" is dispatched as soon as the person moves, and "moved" once
  *   `position()` tells where to; `flush()` does not wait for the next frame.
  *   Layout changes and `goTo` dispatch neither.
@@ -71,6 +72,9 @@ export class Continuous extends EventTarget {
       index,
       doc: frame.contentDocument,
     }));
+  }
+  focus() {
+    this.element.focus({ preventScroll: true });
   }
   next() {
     this.#turn(1);

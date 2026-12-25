@@ -338,7 +338,7 @@ impl Shell {
         checks["connected_section_navigates_and_highlights"] =
             json!(self.passage_is_highlighted().await && self.window.visible_dialog().is_none());
         self.snapshot(&directory.join("passage-opened.png")).await;
-        self.history(false);
+        self.step_history(false);
         settle(650).await;
         checks["back_restores_prior_reading_position"] =
             json!(self.record_for_save().and_then(|r| r.locator) == before);
@@ -414,15 +414,11 @@ impl Shell {
                 settle(100).await;
                 let serial = self.notebook.capture_probe().0;
                 self.passage_script("JSON.stringify((document.querySelector('foliate-paginator').getContents()[0].doc.getElementById('smoke-link-target').focus(),true))").await;
-                // XTest targets only the smoke process's disposable Xvfb display.
-                let key = std::process::Command::new("python3").args(["-c", "from Xlib import display, X, XK; from Xlib.ext import xtest; d=display.Display(); w=next(w for w in d.screen().root.query_tree().children if w.get_wm_class() and any('readero' in c.lower() for c in w.get_wm_class())); w.set_input_focus(X.RevertToParent,X.CurrentTime); d.sync(); k=d.keysym_to_keycode(XK.string_to_keysym('Return')); xtest.fake_input(d,X.KeyPress,k); xtest.fake_input(d,X.KeyRelease,k); d.sync()"] ).status().unwrap();
-                settle(150).await;
+                self.press(&["Return"]).await;
                 checks["internal_link_fixture_is_trusted"] = json!(
-                    key.success()
-                        && self
-                            .passage_script("JSON.stringify(globalThis.smokeTrustedLink === true)")
-                            .await
-                            == true
+                    self.passage_script("JSON.stringify(globalThis.smokeTrustedLink === true)")
+                        .await
+                        == true
                 );
                 checks["queued_internal_link_immediately_invalidates_capture"] = json!(
                     self.notebook.capture_probe().0 > serial && !self.notebook.capture_probe().1

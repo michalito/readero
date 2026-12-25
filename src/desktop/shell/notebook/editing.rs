@@ -10,21 +10,16 @@ impl Shell {
             let Some(s) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            if state.contains(gdk::ModifierType::CONTROL_MASK)
-                && matches!(key, gdk::Key::z | gdk::Key::Z)
-            {
-                s.notebook_undo(state.contains(gdk::ModifierType::SHIFT_MASK));
-            } else if key == gdk::Key::Menu
+            if key == gdk::Key::Menu
                 || (key == gdk::Key::F10 && state.contains(gdk::ModifierType::SHIFT_MASK))
             {
                 s.notebook_menu(30.0, 30.0);
-            } else if key == gdk::Key::Escape && s.cancel_pending_connection() {
-            } else {
-                return glib::Propagation::Proceed;
+                return glib::Propagation::Stop;
             }
-            glib::Propagation::Stop
+            glib::Propagation::Proceed
         });
         self.notebook.editor.add_controller(keys);
+        self.notebook.editor.add_controller(self.undo_keys());
         // An input method deletes the selection when composition starts and
         // commits the composed text later. While that composition lasts, its
         // commit continues the deletion (see `continuing`).
@@ -148,6 +143,26 @@ impl Shell {
         }
     }
 
+    /// Undo and Redo of the notebook, wherever its text or names are edited. The
+    /// widgets have their own keys for the same, which must not see them.
+    fn undo_keys(self: &Rc<Self>) -> gtk::EventControllerKey {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, keycode, state| {
+            if state.contains(gdk::ModifierType::CONTROL_MASK)
+                && commands::latin_letter(key, keycode) == Some(gdk::Key::z)
+                && let Some(s) = weak.upgrade()
+            {
+                s.notebook_undo(state.contains(gdk::ModifierType::SHIFT_MASK));
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        keys
+    }
+
     pub(in crate::desktop::shell) fn wire_notebook_buffer(self: &Rc<Self>) {
         let buffer = self.notebook.editor.buffer();
         let weak = Rc::downgrade(self);
@@ -163,7 +178,7 @@ impl Shell {
                 .user_action
                 .replace(s.notebook.user_action.get() + 1)
                 == 0;
-            if !s.notebook.suppress.get() && s.can_interact() && s.notebook.editor.is_editable() {
+            if !s.notebook.suppress.get() && s.can_type() && s.notebook.editor.is_editable() {
                 s.notebook.capture_selection();
                 let moved = outermost && s.notebook.interrupted.take();
                 let resumed = outermost && s.notebook.continuing.replace(false);
@@ -189,7 +204,7 @@ impl Shell {
             };
             let depth = &s.notebook.user_action;
             depth.set(depth.get().saturating_sub(1));
-            if !s.notebook.suppress.get() && s.can_interact() && s.notebook.editor.is_editable() {
+            if !s.notebook.suppress.get() && s.can_type() && s.notebook.editor.is_editable() {
                 s.notebook.capture_selection();
                 if let Some(session) = s.notebook.session.borrow_mut().as_mut() {
                     session.end();
@@ -228,7 +243,7 @@ impl Shell {
         buffer.connect_changed(move |buffer| {
             if let Some(s) = weak.upgrade()
                 && s.notebook.editor.buffer() == *buffer
-                && s.can_interact()
+                && s.can_type()
                 && !s.notebook.suppress.get()
             {
                 s.notebook.cancel_restore();
@@ -266,7 +281,7 @@ impl Shell {
                 && let Some(s) = weak.upgrade()
                 && s.notebook.editor.is_mapped()
                 && s.notebook.editor.buffer() == *buffer
-                && s.can_interact()
+                && s.can_type()
                 && !s.notebook.suppress.get()
             {
                 // Typing moves the caret without this signal; GTK emits it for
@@ -304,7 +319,7 @@ impl Shell {
     }
 
     pub(in crate::desktop::shell) fn notebook_accepts_input(&self) -> bool {
-        self.can_interact()
+        self.can_type()
             && self.notebook.editor.is_editable()
             && self.window.visible_dialog().is_none()
     }
@@ -315,21 +330,7 @@ impl Shell {
         menu.append(Some("Undo notebook change"), Some("notebook.undo"));
         menu.append(Some("Redo notebook change"), Some("notebook.redo"));
         name.set_extra_menu(Some(&menu));
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, state| {
-            if state.contains(gdk::ModifierType::CONTROL_MASK)
-                && matches!(key, gdk::Key::z | gdk::Key::Z)
-                && let Some(s) = weak.upgrade()
-            {
-                s.notebook_undo(state.contains(gdk::ModifierType::SHIFT_MASK));
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        name.add_controller(keys);
+        name.add_controller(self.undo_keys());
         let serial = self.notebook.serial.get();
         // Native typing and clipboard delivery originate in GtkText. Editable
         // signals propagate wrapper -> delegate, never delegate -> wrapper.
@@ -401,7 +402,7 @@ impl Shell {
 
     pub(in crate::desktop::shell) fn notebook_undo(self: &Rc<Self>, redo: bool) {
         let n = &self.notebook;
-        if !n.editor.is_editable() || !self.can_interact() {
+        if !n.editor.is_editable() || !self.can_type() {
             return;
         }
         let Some((replay, cursor, selection)) = n.session.borrow_mut().as_mut().and_then(|e| {
@@ -459,7 +460,7 @@ impl Shell {
 
     pub(in crate::desktop::shell) fn refresh_notebook_actions(&self) {
         let n = &self.notebook;
-        let editable = n.editor.is_editable() && self.can_interact();
+        let editable = n.editor.is_editable() && self.can_type();
         let buffer = n.editor.buffer();
         let linked = n
             .draft()

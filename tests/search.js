@@ -25,6 +25,26 @@
     search_cancellation:
       (await searchRanges(doc, "reader", 500, () => true)).length === 0,
   };
+  const labels = async (text) => {
+    const page = doc.implementation.createHTMLDocument();
+    page.body.textContent = text;
+    return (await searchRanges(page, "zebra")).map(({ label }) => label);
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const word = "x".repeat(20);
+  checks.search_shows_whole_words = same(
+    await labels(`${word} ${word} one\n zebra two ${`${word} `.repeat(5)}`),
+    [`…${word} one zebra two ${word} ${word} ${word}…`],
+  );
+  checks.search_shows_short_text_whole = same(await labels("A zebra here."), [
+    "A zebra here.",
+  ]);
+  // Without a space to cut at, the cut can fall inside a character.
+  const owls = (count) => "🦉".repeat(count);
+  checks.search_never_cuts_a_character = same(
+    await labels(`${owls(40)}yzebraz${owls(40)}`),
+    [`…${owls(15)}yzebraz${owls(35)}…`],
+  );
   const book = { sections: [{ id: "content.xhtml", cfi: "epubcfi(/6/2)" }] };
   const locator = locatorFor(book, 0, matches[0].range);
   const restored = resolveLocator(book, { ...locator, cfi: "" }).anchor(doc);

@@ -4,7 +4,11 @@ import { Publication } from "./publication.js";
 import { Surface } from "./surface.js";
 
 export async function start(config, nativeSend) {
-  const send = (message) => nativeSend(JSON.stringify(message));
+  // Text that was cut inside a character is no text to the application, which
+  // would refuse the whole message.
+  const wellFormed = (_, value) =>
+    typeof value === "string" ? value.toWellFormed() : value;
+  const send = (message) => nativeSend(JSON.stringify(message, wellFormed));
   const base = `readero://${config.host}/`;
   const markdown = config.format === "markdown";
   const publication = await Publication.open(

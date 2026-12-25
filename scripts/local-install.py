@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_ID = "io.github.readero.Readero"
 LIBRARIES = {
     "gtk4": "4.14",
-    "libadwaita-1": "1.5",
+    "libadwaita-1": "1.8",
     "webkitgtk-6.0": "2.42",
     "papers-document-4.0": "4",
     "papers-view-4.0": "49",

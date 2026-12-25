@@ -1,13 +1,32 @@
+//! Going to places in the document, coming back, and keeping some of them.
 use super::*;
 
-/// The lists the sidebar offers, in the order of its menu.
-pub(super) const CONTENTS: u32 = 0;
-pub(super) const BOOKMARKS: u32 = 1;
-pub(super) const SEARCH: u32 = 2;
+/// A place the reader left, with the appearance it had.
+#[derive(Clone, PartialEq)]
+pub(super) struct Visit {
+    pub(super) path: PathBuf,
+    pub(super) locator: Locator,
+    pub(super) settings: Settings,
+}
 
 impl Shell {
-    pub(super) fn sidebar_kind(&self) -> u32 {
-        self.object::<gtk::DropDown>("sidebar_kind").selected()
+    pub(super) fn sidebar_event(self: &Rc<Self>, event: sidebar::Event) {
+        match event {
+            sidebar::Event::Go(target) => self.goto(target, true),
+            sidebar::Event::Match(target) => self.goto_match(&target),
+            sidebar::Event::Search(query) => {
+                if let Some(surface) = self.surface.borrow().as_ref() {
+                    surface.search(&query);
+                }
+                self.update_controls();
+            }
+            sidebar::Event::RemoveBookmark(id) => self.remove_bookmark(id),
+            sidebar::Event::SearchChanged => {
+                self.match_places.take();
+                self.update_controls();
+            }
+            sidebar::Event::Escape => self.escape(),
+        }
     }
 
     pub(super) fn turn(self: &Rc<Self>, next: bool) {
@@ -19,181 +38,130 @@ impl Shell {
         }
     }
 
+    /// Goes to a place. Back returns from it if it is to be remembered.
     pub(super) fn goto(self: &Rc<Self>, target: Target, remember: bool) {
         if !self.prepare_navigation() {
             return;
         }
-        if remember && let Some(locator) = self.record_for_save().and_then(|r| r.locator) {
-            self.push_history(locator);
+        if remember {
+            self.remember_place();
         }
         if let Some(surface) = self.surface.borrow().as_ref() {
             surface.goto(&target);
         }
-        self.sync_controls();
     }
 
-    pub(super) fn show_search(&self) {
-        if !self.can_interact() {
+    /// Going through the matches is one journey, and Back returns to where it
+    /// began. It begins anew wherever the reader has read on.
+    fn goto_match(self: &Rc<Self>, target: &Target) {
+        let mut journey = self.match_places.take();
+        if !self.prepare_navigation() {
             return;
         }
-        self.sidebar().set_reveal_child(true);
-        self.object::<gtk::DropDown>("sidebar_kind")
-            .set_selected(SEARCH);
-        self.entry().set_visible(true);
-        self.object::<gtk::Box>("search_navigation")
-            .set_visible(true);
-        self.entry().grab_focus();
-    }
-
-    pub(super) fn clear_navigation(&self) {
-        let list = self.list();
-        while let Some(child) = list.first_child() {
-            list.remove(&child);
+        let here = self.record_for_save().and_then(|record| record.locator);
+        if !here.is_some_and(|here| journey.contains(&here)) {
+            self.remember_place();
+            journey.clear();
         }
-    }
-
-    pub(super) fn refresh_sidebar(self: &Rc<Self>) {
-        self.clear_navigation();
-        let kind = self.sidebar_kind();
-        self.entry().set_visible(kind == SEARCH);
-        self.object::<gtk::Box>("search_navigation")
-            .set_visible(kind == SEARCH);
-        self.label("search_status").set_text("");
-        match kind {
-            CONTENTS => {
-                let toc = self.toc.borrow().clone();
-                if toc.is_empty() {
-                    self.label("search_status")
-                        .set_text("No table of contents in this document.");
-                }
-                for item in toc {
-                    self.navigation_row(&item.label, item.target, item.depth);
-                }
-            }
-            BOOKMARKS => self.show_bookmarks(),
-            _ => self.search(&self.entry().text()),
-        }
-    }
-
-    pub(super) fn navigation_row(self: &Rc<Self>, title: &str, target: Target, depth: u32) {
-        let label = gtk::Label::builder()
-            .label(title)
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .max_width_chars(29)
-            .margin_start((depth.min(3) * 12) as i32)
-            .build();
-        let button = gtk::Button::builder()
-            .child(&label)
-            .css_classes(["flat"])
-            .build();
-        let weak = Rc::downgrade(self);
-        button.connect_clicked(move |button| {
-            if let Some(s) = weak.upgrade() {
-                // The next match is the one after this.
-                let row = button.parent().and_downcast::<gtk::ListBoxRow>();
-                s.search_index.set(row.map_or(-1, |row| row.index()));
-                s.goto(target.clone(), true);
-            }
-        });
-        self.list().append(&button);
-    }
-
-    /// Empties the list for the matches of another query.
-    pub(super) fn announce_search(&self, query: &str) {
-        self.search_index.set(-1);
-        self.clear_navigation();
-        self.label("search_status").set_text(if query.is_empty() {
-            "Search the whole document."
-        } else {
-            "Searching…"
-        });
-    }
-
-    pub(super) fn search(self: &Rc<Self>, query: &str) {
-        if !self.can_interact() {
-            return;
-        }
-        self.announce_search(query);
         if let Some(surface) = self.surface.borrow().as_ref() {
-            surface.search(query);
+            surface.goto(target);
+        }
+        // A PDF is there at once. A web page may still be on its way.
+        let shown = match target {
+            Target::Place(locator) => Some(locator.clone()),
+            _ => self.record_for_save().and_then(|record| record.locator),
+        };
+        if let Some(shown) = shown
+            && !journey.contains(&shown)
+        {
+            journey.push(shown);
+        }
+        self.match_places.replace(journey);
+    }
+
+    /// The place on screen, if there is one.
+    fn visit(&self) -> Option<Visit> {
+        let record = self.record_for_save()?;
+        Some(Visit {
+            path: record.path,
+            locator: record.locator?,
+            settings: record.settings,
+        })
+    }
+
+    pub(super) fn remember_place(&self) {
+        if let Some(here) = self.visit() {
+            self.leave(here);
         }
     }
 
-    pub(super) fn next_search_result(&self, next: bool) {
+    /// The reader has left this place, which Back now returns to.
+    pub(super) fn leave(&self, here: Visit) {
+        self.history.borrow_mut().leave(here);
+        self.update_controls();
+    }
+
+    pub(super) fn step_history(self: &Rc<Self>, forward: bool) {
+        if !self.history.borrow().can_step(forward) || !self.prepare_navigation() {
+            return;
+        }
+        let mut history = self.history.borrow().clone();
+        let Some(target) = history.step(forward, self.visit()) else {
+            return;
+        };
+        let same_document = self
+            .current
+            .borrow()
+            .as_ref()
+            .is_some_and(|record| record.path == target.path);
+        if same_document {
+            self.history.replace(history);
+            self.change_settings(|settings| *settings = target.settings);
+            self.goto(Target::Place(target.locator), false);
+            self.update_controls();
+        } else {
+            self.open_visit(target, history);
+        }
+    }
+
+    /// A link leads to another file beside this one.
+    pub(super) fn related(self: &Rc<Self>, href: &str) {
         if !self.can_interact() {
             return;
         }
-        if self.sidebar_kind() != SEARCH {
-            return;
-        }
-        let list = self.list();
-        let mut count = 0;
-        while list.row_at_index(count).is_some() {
-            count += 1;
-        }
-        if count == 0 {
-            return;
-        }
-        let index = if self.search_index.get() < 0 {
-            if next { 0 } else { count - 1 }
-        } else {
-            (self.search_index.get() + if next { 1 } else { -1 }).rem_euclid(count)
+        let root = self
+            .current
+            .borrow()
+            .as_ref()
+            .and_then(|record| record.path.parent().map(Path::to_path_buf));
+        let (file, heading) = match href.split_once('#') {
+            Some((file, heading)) => (file, Some(readero::markdown::heading_href(heading))),
+            None => (href, None),
         };
-        if let Some(button) = list
-            .row_at_index(index)
-            .and_then(|row| row.child())
-            .and_downcast::<gtk::Button>()
-        {
-            button.emit_clicked();
-            button.grab_focus();
+        let path = root
+            .zip(readero::resource::resource_path(file).ok())
+            .map(|(root, relative)| (root.join(relative), root))
+            .filter(|(path, root)| path.canonicalize().is_ok_and(|path| path.starts_with(root)));
+        let Some((path, _)) = path else {
+            self.toast("The document this link leads to could not be found.");
+            return;
+        };
+        let mut history = self.history.borrow().clone();
+        if let Some(here) = self.visit() {
+            history.leave(here);
         }
+        self.open_related(path, heading, history);
     }
 
-    /// Contents can arrive after the reader has turned to another list.
-    pub(super) fn show_contents(self: &Rc<Self>, contents: Vec<Entry>) {
-        self.toc.replace(contents);
-        if self.sidebar_kind() == CONTENTS {
-            self.refresh_sidebar();
-        }
-    }
-
-    /// Matches can arrive after the reader has asked for something else.
-    pub(super) fn show_matches(self: &Rc<Self>, matches: Matches) {
-        if self.sidebar_kind() != SEARCH
-            || matches.query.is_empty()
-            || self.entry().text() != matches.query
+    pub(super) fn external(&self, href: &str) {
+        if url::Url::parse(href)
+            .is_ok_and(|url| matches!(url.scheme(), "https" | "http" | "mailto"))
         {
-            return;
-        }
-        self.clear_navigation();
-        let listed = matches.items.len();
-        let count = |count: usize| match count {
-            1 => "1 match".to_owned(),
-            count => format!("{count} matches"),
-        };
-        self.label("search_status").set_text(&match matches.total {
-            _ if !matches.complete => format!("{} · searching…", count(listed)),
-            Some(0) if self.is_pdf() => {
-                "No matches. Scanned pages may not contain searchable text.".into()
-            }
-            Some(0) => "No matches.".into(),
-            Some(total) if total > listed => {
-                format!("{}; the first {listed} are listed.", count(total))
-            }
-            Some(total) => count(total),
-            None => format!("The first {} are listed.", count(listed)),
-        });
-        for item in matches.items {
-            self.navigation_row(&item.label, item.target, 0);
+            gtk::UriLauncher::new(href).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
         }
     }
 
     pub(super) fn bookmark(self: &Rc<Self>) {
-        if !self.can_interact() {
-            return;
-        }
         let Some(record) = self.record_for_save() else {
             return;
         };
@@ -215,85 +183,46 @@ impl Shell {
                 match result {
                     Ok(()) => {
                         s.toast("Passage bookmarked");
-                        if s.sidebar_kind() == BOOKMARKS {
-                            s.show_bookmarks();
-                        }
+                        s.load_bookmarks();
                     }
-                    Err(error) => s.action_error("Couldn’t bookmark this passage.", &error),
+                    Err(error) => s.action_error("Couldn’t bookmark this passage.", error),
                 }
             }
         });
     }
 
-    pub(super) fn show_bookmarks(self: &Rc<Self>) {
+    fn remove_bookmark(self: &Rc<Self>, id: String) {
+        let pending = self.reading_state.remove_bookmark(id);
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let result = pending.await;
+            if let Some(s) = weak.upgrade() {
+                if let Err(error) = result {
+                    s.action_error("Couldn’t remove this bookmark.", error);
+                }
+                s.load_bookmarks();
+            }
+        });
+    }
+
+    /// Puts what is stored into the sidebar. To be called when that may differ
+    /// from what the sidebar has.
+    pub(super) fn load_bookmarks(self: &Rc<Self>) {
         let Some(id) = self.current.borrow().as_ref().map(|r| r.id.clone()) else {
             return;
         };
-        let weak = Rc::downgrade(self);
         let generation = self.generation();
         let pending = self.reading_state.bookmarks(id);
+        let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let result = pending.await;
-            let Some(s) = weak.upgrade() else {
+            let Some(s) = weak.upgrade().filter(|s| s.generation() == generation) else {
                 return;
             };
-            if !s.is_current(generation) || s.sidebar_kind() != BOOKMARKS {
-                return;
-            }
-            s.clear_navigation();
             match result {
-                Ok(bookmarks) => {
-                    if bookmarks.is_empty() {
-                        s.label("search_status")
-                            .set_text("Save a passage with Ctrl+D.");
-                    }
-                    for bookmark in bookmarks {
-                        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-                        let open = gtk::Button::builder()
-                            .label(&bookmark.label)
-                            .hexpand(true)
-                            .css_classes(["flat"])
-                            .build();
-                        let remove = icon_button("edit-delete-symbolic", "Remove bookmark");
-                        let weak = Rc::downgrade(&s);
-                        let locator = bookmark.locator;
-                        open.connect_clicked(move |_| {
-                            if let Some(s) = weak.upgrade() {
-                                s.goto(Target::Place(locator.clone()), true);
-                            }
-                        });
-                        let reading_state = s.reading_state.clone();
-                        let weak = Rc::downgrade(&s);
-                        let id = bookmark.id;
-                        remove.connect_clicked(move |_| {
-                            let reading_state = reading_state.clone();
-                            let weak = std::rc::Weak::clone(&weak);
-                            let id = id.clone();
-                            glib::MainContext::default().spawn_local(async move {
-                                let result = reading_state.remove_bookmark(id).await;
-                                if let Some(s) = weak.upgrade() {
-                                    if let Err(error) = result {
-                                        s.storage_error(&error.to_string());
-                                    }
-                                    s.show_bookmarks();
-                                }
-                            });
-                        });
-                        row.append(&open);
-                        row.append(&remove);
-                        s.list().append(&row);
-                    }
-                }
+                Ok(bookmarks) => s.sidebar.set_bookmarks(bookmarks),
                 Err(error) => s.storage_error(&error.to_string()),
             }
         });
-    }
-
-    pub(super) fn external(&self, href: &str) {
-        if url::Url::parse(href)
-            .is_ok_and(|url| matches!(url.scheme(), "https" | "http" | "mailto"))
-        {
-            gtk::UriLauncher::new(href).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
-        }
     }
 }

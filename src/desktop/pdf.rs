@@ -12,12 +12,14 @@ use std::{
 mod geometry;
 #[cfg(feature = "smoke")]
 mod inspect;
+mod job;
 mod links;
 mod loading;
 mod passages;
 mod position;
 mod search;
 use geometry::Place;
+use job::Job;
 pub use loading::{Document, Loading, Outcome};
 pub use passages::Passage;
 use position::Position;
@@ -34,6 +36,7 @@ pub struct Pdf {
     search: papers::SearchContext,
     searching: Cell<bool>,
     contents: RefCell<Vec<document::Link>>,
+    outline: RefCell<Option<Job<papers::JobLinks>>>,
     passage_overlay: gtk::DrawingArea,
     passage_regions: RefCell<Vec<passages::Region>>,
     selection_available: Cell<bool>,
@@ -90,6 +93,7 @@ impl Pdf {
             search,
             searching: Cell::new(false),
             contents: RefCell::new(Vec::new()),
+            outline: RefCell::new(None),
             passage_overlay,
             passage_regions: RefCell::new(Vec::new()),
             selection_available: Cell::new(false),

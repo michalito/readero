@@ -1,62 +1,23 @@
+//! Reading home: the document to continue with, and the others read lately.
 use super::*;
 
-impl Shell {
-    pub(super) fn toast(&self, message: &str) {
-        self.toasts.add_toast(adw::Toast::new(message));
-    }
+pub(super) enum Event {
+    /// Open this document, or find it again if it has moved.
+    Open(DocumentRecord),
+    Remove(DocumentRecord),
+}
 
-    pub(super) fn action_error(&self, message: &str, error: &Error) {
-        let toast = adw::Toast::new(&format!("{message} {error}"));
-        // Explicit actions need feedback even when an unrelated save has
-        // already recovered and other reading notices are queued.
-        toast.set_priority(adw::ToastPriority::High);
-        self.toasts.add_toast(toast);
-    }
+pub(super) struct Home {
+    page: gtk::ScrolledWindow,
+    /// Everything that depends on what was read.
+    greeting: adw::Bin,
+    /// What was read could not be told when Home was last shown.
+    outdated: Cell<bool>,
+    on_event: Rc<dyn Fn(Event)>,
+}
 
-    pub(super) fn show_status(&self, title: &str, description: &str, loading: bool) {
-        if let Some(old) = self.content().child_by_name("status") {
-            self.content().remove(&old);
-        }
-        let page = adw::StatusPage::builder()
-            .title(title)
-            .description(description)
-            .build();
-        if loading {
-            let spinner = gtk::Spinner::builder()
-                .spinning(true)
-                .width_request(32)
-                .height_request(32)
-                .halign(gtk::Align::Center)
-                .build();
-            page.set_child(Some(&spinner));
-        } else {
-            page.set_icon_name(Some("dialog-information-symbolic"));
-        }
-        self.content().add_named(&page, Some("status"));
-        self.content().set_visible_child_name("status");
-    }
-
-    pub(super) fn error(&self, message: &str) {
-        self.set_reading(false);
-        self.show_status("Couldn’t open this document", message, false);
-    }
-
-    pub(super) fn render_home(self: &Rc<Self>, recents: &[DocumentRecord]) {
-        if let Some(old) = self.content().child_by_name("home") {
-            self.content().remove(&old);
-        }
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .css_classes(["home"])
-            .build();
-        let clamp = adw::Clamp::builder()
-            .maximum_size(690)
-            .tightening_threshold(580)
-            .margin_start(40)
-            .margin_end(40)
-            .margin_top(60)
-            .margin_bottom(40)
-            .build();
+impl Home {
+    pub(super) fn new(on_event: impl Fn(Event) + 'static) -> Self {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let icon = gtk::Image::from_icon_name("accessories-dictionary-symbolic");
         icon.set_pixel_size(42);
@@ -64,196 +25,266 @@ impl Shell {
         icon.add_css_class("reading-mark");
         icon.set_margin_bottom(25);
         column.append(&icon);
-        let eyebrow = text("YOUR READING SPACE", "home-eyebrow");
-        eyebrow.set_margin_bottom(12);
-        column.append(&eyebrow);
-        let title = text(
-            if recents.is_empty() {
-                "A little room to read."
-            } else {
-                "Welcome back."
-            },
-            "home-title",
-        );
-        title.set_margin_bottom(12);
-        column.append(&title);
-        let description = text(
-            if recents.is_empty() {
-                "Open a document. Settle in. Pick up where you left off."
-            } else {
-                "Your next page is right where you left it."
-            },
-            "home-description",
-        );
-        description.set_margin_bottom(30);
-        column.append(&description);
-        if let Some(record) = recents.first() {
-            let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
-            card.add_css_class("continue-card");
-            card.append(&text(
-                &format!(
-                    "CONTINUE READING  ·  {}",
-                    record.format.label().to_uppercase()
-                ),
-                "format-tag",
-            ));
-            let title = text(&record.title, "continue-title");
-            title.set_wrap(true);
-            card.append(&title);
-            card.append(&text(
-                &record
-                    .locator
-                    .as_ref()
-                    .map_or_else(|| "Ready when you are".into(), Locator::label),
-                "dim-label",
-            ));
-            let button = gtk::Button::builder()
-                .label(if record.path.is_file() {
-                    "Continue reading"
-                } else {
-                    "Locate document"
-                })
-                .halign(gtk::Align::Start)
-                .margin_top(8)
-                .css_classes(["suggested-action", "home-open"])
-                .build();
-            let remove = self.remove_recent_button(record.id.clone(), record.path.clone());
-            let record = record.clone();
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |_| {
-                if let Some(s) = weak.upgrade() {
-                    if record.path.is_file() {
-                        s.open(record.path.clone());
-                    } else {
-                        s.open_dialog(Some(record.id.clone()));
-                    }
-                }
-            });
-            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            actions.append(&button);
-            actions.append(&remove);
-            card.append(&actions);
-            card.set_margin_bottom(28);
-            column.append(&card);
-        } else {
-            let open = gtk::Button::builder()
-                .label("Open a document")
-                .halign(gtk::Align::Start)
-                .css_classes(["suggested-action", "home-open"])
-                .build();
-            let weak = Rc::downgrade(self);
-            open.connect_clicked(move |_| {
-                if let Some(s) = weak.upgrade() {
-                    s.open_dialog(None);
-                }
-            });
-            column.append(&open);
-            let formats = text("PDF  ·  EPUB  ·  Markdown", "dim-label");
-            formats.set_margin_top(18);
-            formats.add_css_class("caption");
-            column.append(&formats);
-            let hint = text(
-                "You can also drop a file anywhere in this window.",
-                "dim-label",
-            );
-            hint.add_css_class("caption");
-            hint.set_margin_top(70);
-            column.append(&hint);
+        let space = text("YOUR READING SPACE", "home-eyebrow");
+        space.set_margin_bottom(12);
+        column.append(&space);
+        let greeting = adw::Bin::new();
+        column.append(&greeting);
+        let clamp = adw::Clamp::builder()
+            .maximum_size(690)
+            .tightening_threshold(580)
+            .margin_start(40)
+            .margin_end(40)
+            .margin_top(60)
+            .margin_bottom(40)
+            .child(&column)
+            .build();
+        Self {
+            page: gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .css_classes(["home"])
+                .child(&clamp)
+                .build(),
+            greeting,
+            outdated: Cell::new(false),
+            on_event: Rc::new(on_event),
         }
-        if recents.len() > 1 {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            let title = text("RECENTLY OPENED", "home-eyebrow");
-            title.set_hexpand(true);
-            row.append(&title);
+    }
+
+    pub(super) fn page(&self) -> &gtk::ScrolledWindow {
+        &self.page
+    }
+
+    /// Greets nobody until it is known what was read. Someone who comes back is
+    /// not to be welcomed as if for the first time.
+    pub(super) fn clear(&self) {
+        self.greeting.set_child(gtk::Widget::NONE);
+    }
+
+    pub(super) fn is_outdated(&self) -> bool {
+        self.outdated.get()
+    }
+
+    pub(super) fn set_recents(&self, recents: &[DocumentRecord]) {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let (title, description) = if recents.is_empty() {
+            (
+                "A little room to read.",
+                "Open a document. Settle in. Pick up where you left off.",
+            )
+        } else {
+            (
+                "Welcome back.",
+                "Your next page is right where you left it.",
+            )
+        };
+        for (line, class, below) in [
+            (title, "home-title", 12),
+            (description, "home-description", 30),
+        ] {
+            let line = text(line, class);
+            line.set_margin_bottom(below);
+            column.append(&line);
+        }
+        match recents.split_first() {
+            Some((latest, others)) => {
+                column.append(&self.latest(latest));
+                if !others.is_empty() {
+                    column.append(&others_heading());
+                    column.append(&self.others(others));
+                }
+            }
+            None => invite(&column),
+        }
+        self.greeting.set_child(Some(&column));
+    }
+
+    fn latest(&self, record: &DocumentRecord) -> gtk::Box {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        card.add_css_class("continue-card");
+        card.set_margin_bottom(28);
+        let format = record.format.label().to_uppercase();
+        card.append(&text(
+            &format!("CONTINUE READING  ·  {format}"),
+            "format-tag",
+        ));
+        let title = text(&record.title, "continue-title");
+        title.set_wrap(true);
+        card.append(&title);
+        card.append(&text(&place(record, "Ready when you are"), "dim-label"));
+        let open = gtk::Button::builder()
+            .label(if record.path.is_file() {
+                "Continue reading"
+            } else {
+                "Locate document"
+            })
+            .css_classes(["suggested-action", "home-open"])
+            .build();
+        self.on_click(&open, record, Event::Open);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        actions.set_margin_top(8);
+        actions.append(&open);
+        actions.append(&self.remove_button(record));
+        card.append(&actions);
+        card
+    }
+
+    fn others(&self, records: &[DocumentRecord]) -> gtk::ListBox {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["recent-list", "boxed-list"])
+            .build();
+        for record in records {
+            let labels = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let title = text(&record.title, "recent-title");
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            title.set_max_width_chars(44);
+            labels.append(&title);
+            let format = record.format.label();
+            labels.append(&text(
+                &format!("{format}  ·  {}", place(record, "Not started")),
+                "caption",
+            ));
             let open = gtk::Button::builder()
-                .label("Open another…")
+                .child(&labels)
+                .hexpand(true)
                 .css_classes(["flat"])
                 .build();
-            let weak = Rc::downgrade(self);
-            open.connect_clicked(move |_| {
-                if let Some(s) = weak.upgrade() {
-                    s.open_dialog(None);
-                }
-            });
+            self.on_click(&open, record, Event::Open);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row.append(&open);
-            row.set_margin_bottom(10);
-            column.append(&row);
-            let list = gtk::ListBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .css_classes(["recent-list", "boxed-list"])
-                .build();
-            for record in recents.iter().skip(1) {
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-                let labels = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                let title = text(&record.title, "recent-title");
-                title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                title.set_max_width_chars(44);
-                labels.append(&title);
-                labels.append(&text(
-                    &format!(
-                        "{}  ·  {}",
-                        record.format.label(),
-                        record
-                            .locator
-                            .as_ref()
-                            .map_or_else(|| "Not started".into(), Locator::label)
-                    ),
-                    "caption",
-                ));
-                let open = gtk::Button::builder()
-                    .child(&labels)
-                    .hexpand(true)
-                    .css_classes(["flat"])
-                    .build();
-                let record = record.clone();
+            row.append(&self.remove_button(record));
+            list.append(&row);
+        }
+        list
+    }
+
+    fn remove_button(&self, record: &DocumentRecord) -> gtk::Button {
+        let remove = icon_button("list-remove-symbolic", "Remove from recents");
+        self.on_click(&remove, record, Event::Remove);
+        remove
+    }
+
+    fn on_click(
+        &self,
+        button: &gtk::Button,
+        record: &DocumentRecord,
+        event: fn(DocumentRecord) -> Event,
+    ) {
+        let on_event = Rc::clone(&self.on_event);
+        let record = record.clone();
+        button.connect_clicked(move |_| on_event(event(record.clone())));
+    }
+}
+
+fn place(record: &DocumentRecord, unread: &str) -> String {
+    record
+        .locator
+        .as_ref()
+        .map_or_else(|| unread.into(), Locator::label)
+}
+
+/// What Home says when nothing was read yet.
+fn invite(column: &gtk::Box) {
+    let open = gtk::Button::builder()
+        .label("Open a document")
+        .action_name("win.open")
+        .halign(gtk::Align::Start)
+        .css_classes(["suggested-action", "home-open"])
+        .build();
+    column.append(&open);
+    for (line, above) in [
+        ("PDF  ·  EPUB  ·  Markdown", 18),
+        ("You can also drop a file anywhere in this window.", 70),
+    ] {
+        let line = text(line, "dim-label");
+        line.add_css_class("caption");
+        line.set_margin_top(above);
+        column.append(&line);
+    }
+}
+
+fn others_heading() -> gtk::Box {
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    heading.set_margin_bottom(10);
+    let title = text("RECENTLY OPENED", "home-eyebrow");
+    title.set_hexpand(true);
+    heading.append(&title);
+    heading.append(
+        &gtk::Button::builder()
+            .label("Open another…")
+            .action_name("win.open")
+            .css_classes(["flat"])
+            .build(),
+    );
+    heading
+}
+
+impl Shell {
+    pub(super) fn home_event(self: &Rc<Self>, event: Event) {
+        match event {
+            Event::Open(record) if record.path.is_file() => self.open(record.path),
+            Event::Open(record) => self.choose_document(Some(record.id)),
+            Event::Remove(record) => {
+                let pending = self.reading_state.remove_recent(record.id, record.path);
                 let weak = Rc::downgrade(self);
-                let open_record = record.clone();
-                open.connect_clicked(move |_| {
+                glib::MainContext::default().spawn_local(async move {
+                    let result = pending.await;
                     if let Some(s) = weak.upgrade() {
-                        if open_record.path.is_file() {
-                            s.open(open_record.path.clone());
-                        } else {
-                            s.open_dialog(Some(open_record.id.clone()));
+                        s.refresh_storage();
+                        match result {
+                            Ok(()) => s.load_recents(),
+                            Err(error) => {
+                                s.action_error("Couldn’t remove this document from recents.", error)
+                            }
                         }
                     }
                 });
-                row.append(&open);
-                let remove = self.remove_recent_button(record.id, record.path);
-                row.append(&remove);
-                list.append(&row);
             }
-            column.append(&list);
         }
-        clamp.set_child(Some(&column));
-        scroll.set_child(Some(&clamp));
-        self.content().add_named(&scroll, Some("home"));
-        self.content().set_visible_child_name("home");
     }
-    fn remove_recent_button(self: &Rc<Self>, id: String, path: PathBuf) -> gtk::Button {
-        let remove = icon_button("list-remove-symbolic", "Remove from recents");
+
+    pub(super) fn home(self: &Rc<Self>) {
+        if self.is_closing() {
+            return;
+        }
+        self.discard_candidate(false);
+        self.save();
+        self.drop_focus();
+        self.dispose_surface();
+        self.current.replace(None);
+        self.activate_notebook(None);
+        // Back would lead to an old place in a document, instead of the last.
+        self.history.take();
+        self.focus.set(false);
+        self.show_sidebar(false);
+        self.sidebar.clear();
+        self.window.set_title(Some("Readero"));
+        self.home.clear();
+        self.content().set_visible_child_name("home");
+        self.update_controls();
+        self.load_recents();
+    }
+
+    /// The answer may arrive when Home has been left again. It is not seen then.
+    pub(super) fn load_recents(self: &Rc<Self>) {
+        let pending = self.reading_state.recents();
         let weak = Rc::downgrade(self);
-        let stamp = self.view_stamp();
-        remove.connect_clicked(move |_| {
-            let weak = std::rc::Weak::clone(&weak);
-            let id = id.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let result = pending.await;
             let Some(s) = weak.upgrade() else {
                 return;
             };
-            let pending = s.reading_state.remove_recent(id, path.clone());
-            glib::MainContext::default().spawn_local(async move {
-                let result = pending.await;
-                if let Some(s) = weak.upgrade() {
-                    s.refresh_storage();
-                    match result {
-                        Ok(()) if s.is_view(stamp) => s.home(),
-                        Ok(()) => {}
-                        Err(error) => {
-                            s.action_error("Couldn’t remove this document from recents.", &error)
-                        }
-                    }
+            s.home.outdated.set(result.is_err());
+            match result {
+                Ok(recents) => s.home.set_recents(&recents),
+                Err(error) => {
+                    s.home.set_recents(&[]);
+                    s.storage_error(&error.to_string());
                 }
-            });
+            }
+            // Removing a document takes the button with it that had the focus.
+            s.offer_focus();
         });
-        remove
     }
 }

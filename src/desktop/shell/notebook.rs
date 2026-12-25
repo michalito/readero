@@ -412,14 +412,13 @@ impl Shell {
         area.add_breakpoint(narrow);
         let weak = Rc::downgrade(self);
         area.connect_current_breakpoint_notify(move |_| {
-            let weak = std::rc::Weak::clone(&weak);
+            let weak = Weak::clone(&weak);
             glib::idle_add_local_once(move || {
                 if let Some(s) = weak.upgrade() {
                     s.layout_notebook();
                 }
             });
         });
-        self.connect("notebook_button", |s| s.toggle_notebook());
         let weak = Rc::downgrade(self);
         self.notebook.close.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
@@ -476,7 +475,7 @@ impl Shell {
         // while the reader is idle. A sidebar also changes the available width.
         let weak = Rc::downgrade(self);
         self.notebook.split.connect_max_position_notify(move |_| {
-            let weak = std::rc::Weak::clone(&weak);
+            let weak = Weak::clone(&weak);
             glib::idle_add_local_once(move || {
                 if let Some(s) = weak.upgrade() {
                     let split = &s.notebook.split;

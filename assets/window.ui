@@ -1,7 +1,7 @@
 <?xml version="1.0" ?>
 <interface>
   <requires lib="gtk" version="4.14"/>
-  <requires lib="Adw" version="1.5"/>
+  <requires lib="Adw" version="1.8"/>
   <object class="AdwApplicationWindow" id="window">
     <property name="title">Readero</property>
     <property name="default-width">1080</property>
@@ -12,327 +12,612 @@
       <class name="readero-window"/>
     </style>
     <property name="content">
-      <object class="GtkBox">
-        <property name="orientation">vertical</property>
-        <child>
-          <object class="AdwHeaderBar" id="header">
-            <property name="show-title">true</property>
-            <child type="start">
-              <object class="GtkButton" id="home_button">
-                <property name="label">Readero</property>
-                <property name="tooltip-text">Reading home</property>
-                <style>
-                  <class name="flat"/>
-                  <class name="brand"/>
-                </style>
-              </object>
-            </child>
-            <child type="start">
-              <object class="GtkButton" id="open_button">
-                <property name="icon-name">document-open-symbolic</property>
-                <property name="tooltip-text">Open document (Ctrl+O)</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <property name="title-widget">
-              <object class="GtkBox" id="modes">
-                <property name="valign">center</property>
-                <style>
-                  <class name="mode-switch"/>
-                </style>
-                <child>
-                  <object class="GtkToggleButton" id="scroll_mode">
-                    <property name="label">Scroll</property>
-                    <property name="tooltip-text">Continuous reading</property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkToggleButton" id="pages_mode">
-                    <property name="label">Pages</property>
-                    <property name="tooltip-text">Page-by-page reading</property>
-                  </object>
-                </child>
-              </object>
-            </property>
-            <child type="end">
-              <object class="GtkMenuButton" id="menu_button">
-                <property name="icon-name">open-menu-symbolic</property>
-                <property name="tooltip-text">More options</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child type="end">
-              <object class="GtkButton" id="focus_button">
-                <property name="icon-name">view-fullscreen-symbolic</property>
-                <property name="tooltip-text">Focus on reading (F9)</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child type="end">
-              <object class="GtkMenuButton" id="appearance_button">
-                <property name="label">Aa</property>
-                <property name="tooltip-text">Reading appearance</property>
-                <style>
-                  <class name="flat"/>
-                  <class name="type-button"/>
-                </style>
-              </object>
-            </child>
-            <child type="end">
-              <object class="GtkButton" id="notebook_button">
-                <property name="icon-name">document-edit-symbolic</property>
-                <property name="tooltip-text">Notebook (Ctrl+Shift+N)</property>
-                <style><class name="flat"/></style>
-              </object>
-            </child>
-            <child type="end">
-              <object class="GtkButton" id="bookmark_button">
-                <property name="icon-name">bookmark-new-symbolic</property>
-                <property name="tooltip-text">Bookmark this passage (Ctrl+D)</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child type="end">
-              <object class="GtkButton" id="search_button">
-                <property name="icon-name">system-search-symbolic</property>
-                <property name="tooltip-text">Search this document (Ctrl+F)</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child type="end">
-              <object class="GtkButton" id="sidebar_button">
-                <property name="icon-name">sidebar-show-symbolic</property>
-                <property name="tooltip-text">Contents and bookmarks (F8)</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-          </object>
-        </child>
-        <child>
-          <object class="AdwBanner" id="save_banner">
-            <property name="title">Your progress is not being saved.</property>
-            <property name="button-label">Retry</property>
-            <property name="revealed">false</property>
-          </object>
-        </child>
-        <child>
-          <object class="GtkBox" id="body">
-            <property name="vexpand">true</property>
+      <object class="AdwToastOverlay" id="toasts">
+        <property name="child">
+          <object class="GtkBox">
+            <property name="orientation">vertical</property>
             <child>
-              <object class="GtkRevealer" id="sidebar_revealer">
-                <property name="hexpand">false</property>
-                <property name="transition-type">slide-right</property>
-                <property name="transition-duration">0</property>
-                <property name="child">
-                  <object class="GtkBox" id="sidebar">
-                    <property name="orientation">vertical</property>
-                    <property name="width-request">260</property>
+              <object class="AdwHeaderBar" id="header">
+                <property name="show-title">true</property>
+                <child type="start">
+                  <object class="GtkButton" id="home_button">
+                    <property name="label">Readero</property>
                     <style>
-                      <class name="reading-sidebar"/>
+                      <class name="flat"/>
+                      <class name="brand"/>
+                    </style>
+                  </object>
+                </child>
+                <child type="start">
+                  <object class="GtkButton" id="open_button">
+                    <property name="icon-name">document-open-symbolic</property>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
+                <property name="title-widget">
+                  <object class="GtkBox" id="modes">
+                    <property name="valign">center</property>
+                    <property name="visible">false</property>
+                    <style>
+                      <class name="choices"/>
                     </style>
                     <child>
-                      <object class="GtkLabel" id="sidebar_title">
-                        <property name="label">In this document</property>
-                        <property name="xalign">0</property>
-                        <property name="margin-start">20</property>
-                        <property name="margin-end">20</property>
-                        <property name="margin-top">20</property>
-                        <property name="margin-bottom">16</property>
-                        <style>
-                          <class name="heading"/>
-                        </style>
+                      <object class="GtkToggleButton">
+                        <property name="label">Scroll</property>
+                        <property name="tooltip-text">Continuous reading</property>
+                        <property name="action-name">win.mode</property>
+                        <property name="action-target">'scroll'</property>
                       </object>
                     </child>
                     <child>
-                      <object class="GtkDropDown" id="sidebar_kind">
-                        <property name="margin-start">16</property>
-                        <property name="margin-end">16</property>
-                        <property name="margin-bottom">12</property>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkSearchEntry" id="search_entry">
-                        <property name="placeholder-text">Find in document</property>
-                        <property name="margin-start">16</property>
-                        <property name="margin-end">16</property>
-                        <property name="margin-bottom">8</property>
-                        <property name="visible">false</property>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkBox" id="search_navigation">
-                        <property name="visible">false</property>
-                        <property name="spacing">6</property>
-                        <property name="margin-start">16</property>
-                        <property name="margin-end">16</property>
-                        <property name="margin-bottom">8</property>
-                        <child>
-                          <object class="GtkButton" id="search_previous">
-                            <property name="label">Previous</property>
-                            <property name="tooltip-text">Previous match (Ctrl+Shift+G)</property>
-                            <property name="hexpand">true</property>
-                            <style>
-                              <class name="flat"/>
-                            </style>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkButton" id="search_next">
-                            <property name="label">Next</property>
-                            <property name="tooltip-text">Next match (Ctrl+G)</property>
-                            <property name="hexpand">true</property>
-                            <style>
-                              <class name="flat"/>
-                            </style>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkLabel" id="search_status">
-                        <property name="xalign">0</property>
-                        <property name="wrap">true</property>
-                        <property name="margin-start">20</property>
-                        <property name="margin-end">16</property>
-                        <property name="margin-bottom">8</property>
-                        <style>
-                          <class name="dim-label"/>
-                          <class name="caption"/>
-                        </style>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkScrolledWindow">
-                        <property name="vexpand">true</property>
-                        <property name="hscrollbar-policy">never</property>
-                        <property name="child">
-                          <object class="GtkListBox" id="navigation_list">
-                            <property name="selection-mode">none</property>
-                            <style>
-                              <class name="navigation-list"/>
-                            </style>
-                          </object>
-                        </property>
+                      <object class="GtkToggleButton">
+                        <property name="label">Pages</property>
+                        <property name="tooltip-text">Page-by-page reading</property>
+                        <property name="action-name">win.mode</property>
+                        <property name="action-target">'pages'</property>
                       </object>
                     </child>
                   </object>
                 </property>
+                <child type="end">
+                  <object class="GtkMenuButton" id="menu_button">
+                    <property name="icon-name">open-menu-symbolic</property>
+                    <property name="tooltip-text">More options</property>
+                    <property name="primary">true</property>
+                    <property name="menu-model">main_menu</property>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkBox" id="document_controls">
+                    <property name="spacing">6</property>
+                    <property name="visible">false</property>
+                    <child>
+                      <object class="GtkButton" id="sidebar_button">
+                        <property name="icon-name">sidebar-show-symbolic</property>
+                        <style>
+                          <class name="flat"/>
+                        </style>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkButton" id="search_button">
+                        <property name="icon-name">system-search-symbolic</property>
+                        <style>
+                          <class name="flat"/>
+                        </style>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkButton" id="bookmark_button">
+                        <property name="icon-name">bookmark-new-symbolic</property>
+                        <style>
+                          <class name="flat"/>
+                        </style>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkButton" id="notebook_button">
+                        <property name="icon-name">document-edit-symbolic</property>
+                        <style>
+                          <class name="flat"/>
+                        </style>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkMenuButton" id="appearance_button">
+                        <property name="label">Aa</property>
+                        <property name="tooltip-text">Reading appearance</property>
+                        <property name="popover">appearance</property>
+                        <accessibility>
+                          <property name="label">Reading appearance</property>
+                        </accessibility>
+                        <style>
+                          <class name="flat"/>
+                          <class name="type-button"/>
+                        </style>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkButton" id="focus_button">
+                        <property name="icon-name">view-fullscreen-symbolic</property>
+                        <style>
+                          <class name="flat"/>
+                        </style>
+                      </object>
+                    </child>
+                  </object>
+                </child>
               </object>
             </child>
             <child>
-              <object class="AdwBreakpointBin" id="reading_area">
-                <property name="hexpand">true</property>
+              <object class="AdwBanner" id="save_banner">
+                <property name="title">Your progress is not being saved.</property>
+                <property name="use-markup">false</property>
+                <property name="button-label">Retry</property>
+                <property name="revealed">false</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkBox" id="body">
                 <property name="vexpand">true</property>
-                <property name="width-request">320</property>
-                <property name="height-request">320</property>
-                <property name="child">
-                  <object class="GtkPaned" id="reading_split">
-                    <property name="hexpand">true</property>
-                    <property name="vexpand">true</property>
-                    <property name="resize-start-child">true</property>
-                    <property name="resize-end-child">false</property>
-                    <property name="shrink-start-child">false</property>
-                    <property name="shrink-end-child">false</property>
-                    <property name="start-child">
-                      <object class="GtkStack" id="content">
-                        <property name="hexpand">true</property>
-                        <property name="vexpand">true</property>
-                        <property name="transition-type">none</property>
+                <child>
+                  <object class="GtkRevealer" id="sidebar_revealer">
+                    <property name="hexpand">false</property>
+                    <property name="transition-type">slide-right</property>
+                    <property name="transition-duration">0</property>
+                    <property name="child">
+                      <object class="GtkBox" id="sidebar">
+                        <property name="orientation">vertical</property>
+                        <property name="width-request">260</property>
+                        <style>
+                          <class name="reading-sidebar"/>
+                        </style>
+                        <child>
+                          <object class="GtkLabel" id="sidebar_title">
+                            <property name="label">In this document</property>
+                            <property name="xalign">0</property>
+                            <property name="margin-start">20</property>
+                            <property name="margin-end">20</property>
+                            <property name="margin-top">20</property>
+                            <property name="margin-bottom">16</property>
+                            <style>
+                              <class name="heading"/>
+                            </style>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkDropDown" id="sidebar_kind">
+                            <property name="model">
+                              <object class="GtkStringList">
+                                <items>
+                                  <item>Contents</item>
+                                  <item>Bookmarks</item>
+                                  <item>Search</item>
+                                </items>
+                              </object>
+                            </property>
+                            <property name="margin-start">16</property>
+                            <property name="margin-end">16</property>
+                            <property name="margin-bottom">12</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkSearchEntry" id="search_entry">
+                            <property name="placeholder-text">Find in document</property>
+                            <property name="margin-start">16</property>
+                            <property name="margin-end">16</property>
+                            <property name="margin-bottom">8</property>
+                            <property name="visible">false</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkBox" id="search_navigation">
+                            <property name="visible">false</property>
+                            <property name="spacing">6</property>
+                            <property name="margin-start">16</property>
+                            <property name="margin-end">16</property>
+                            <property name="margin-bottom">8</property>
+                            <child>
+                              <object class="GtkButton" id="search_previous">
+                                <property name="label">Previous</property>
+                                            <property name="hexpand">true</property>
+                                <style>
+                                  <class name="flat"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton" id="search_next">
+                                <property name="label">Next</property>
+                                <property name="hexpand">true</property>
+                                <style>
+                                  <class name="flat"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkLabel" id="sidebar_status">
+                            <property name="xalign">0</property>
+                            <property name="wrap">true</property>
+                            <property name="margin-start">20</property>
+                            <property name="margin-end">16</property>
+                            <property name="margin-bottom">8</property>
+                            <style>
+                              <class name="dim-label"/>
+                              <class name="caption"/>
+                            </style>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkScrolledWindow">
+                            <property name="vexpand">true</property>
+                            <property name="hscrollbar-policy">never</property>
+                            <property name="child">
+                              <object class="GtkListBox" id="sidebar_list">
+                                <property name="selection-mode">none</property>
+                                <style>
+                                  <class name="document-list"/>
+                                </style>
+                              </object>
+                            </property>
+                          </object>
+                        </child>
                       </object>
                     </property>
                   </object>
-                </property>
+                </child>
+                <child>
+                  <object class="AdwBreakpointBin" id="reading_area">
+                    <property name="hexpand">true</property>
+                    <property name="vexpand">true</property>
+                    <property name="width-request">320</property>
+                    <property name="height-request">320</property>
+                    <property name="child">
+                      <object class="GtkPaned" id="reading_split">
+                        <property name="hexpand">true</property>
+                        <property name="vexpand">true</property>
+                        <property name="resize-start-child">true</property>
+                        <property name="resize-end-child">false</property>
+                        <property name="shrink-start-child">false</property>
+                        <property name="shrink-end-child">false</property>
+                        <property name="start-child">
+                          <object class="GtkStack" id="content">
+                            <property name="hexpand">true</property>
+                            <property name="vexpand">true</property>
+                            <property name="transition-type">none</property>
+                          </object>
+                        </property>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkBox" id="footer">
+                <property name="visible">false</property>
+                <property name="spacing">16</property>
+                <property name="margin-start">24</property>
+                <property name="margin-end">16</property>
+                <property name="margin-top">6</property>
+                <property name="margin-bottom">6</property>
+                <style>
+                  <class name="reading-footer"/>
+                </style>
+                <child>
+                  <object class="GtkLabel" id="document_title">
+                    <property name="xalign">0</property>
+                    <property name="ellipsize">end</property>
+                    <property name="hexpand">true</property>
+                    <property name="max-width-chars">50</property>
+                    <style>
+                      <class name="caption"/>
+                      <class name="dim-label"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="back_button">
+                    <property name="icon-name">go-previous-symbolic</property>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="forward_button">
+                    <property name="icon-name">go-next-symbolic</property>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="previous_button">
+                    <property name="focus-on-click">false</property>
+                    <property name="icon-name">pan-start-symbolic</property>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel" id="position_label">
+                    <property name="label">Ready to read</property>
+                    <style>
+                      <class name="caption"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="next_button">
+                    <property name="focus-on-click">false</property>
+                    <property name="icon-name">pan-end-symbolic</property>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkMenuButton" id="page_button">
+                    <property name="icon-name">go-jump-symbolic</property>
+                    <property name="popover">go_to_page</property>
+                    <style>
+                      <class name="flat"/>
+                    </style>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </property>
+      </object>
+    </property>
+  </object>
+  <menu id="main_menu">
+    <section>
+      <item>
+        <attribute name="label">Open a document…</attribute>
+        <attribute name="action">win.open</attribute>
+      </item>
+      <item>
+        <attribute name="label">Fullscreen</attribute>
+        <attribute name="action">win.fullscreen</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label">Keyboard shortcuts</attribute>
+        <attribute name="action">win.shortcuts</attribute>
+      </item>
+      <item>
+        <attribute name="label">About Readero</attribute>
+        <attribute name="action">win.about</attribute>
+      </item>
+    </section>
+  </menu>
+  <object class="GtkPopover" id="appearance">
+    <property name="child">
+      <object class="GtkBox">
+        <property name="orientation">vertical</property>
+        <property name="spacing">14</property>
+        <property name="width-request">270</property>
+        <style>
+          <class name="appearance"/>
+        </style>
+        <child>
+          <object class="GtkLabel">
+            <property name="label">Reading appearance</property>
+            <property name="xalign">0</property>
+            <style>
+              <class name="heading"/>
+            </style>
+          </object>
+        </child>
+        <child>
+          <object class="GtkBox" id="page_options">
+            <property name="orientation">vertical</property>
+            <property name="spacing">10</property>
+            <child>
+              <object class="GtkBox">
+                <property name="homogeneous">true</property>
+                <style>
+                  <class name="choices"/>
+                </style>
+                <child>
+                  <object class="GtkToggleButton">
+                    <property name="label">Fit width</property>
+                    <property name="action-name">win.fit</property>
+                    <property name="action-target">'width'</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkToggleButton">
+                    <property name="label">Fit page</property>
+                    <property name="action-name">win.fit</property>
+                    <property name="action-target">'page'</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkBox">
+                <property name="spacing">6</property>
+                <property name="homogeneous">true</property>
+                <child>
+                  <object class="GtkButton" id="zoom_out_button">
+                    <property name="label">−</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="zoom_in_button">
+                    <property name="label">+</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="rotate_button">
+                    <property name="label">Rotate</property>
+                  </object>
+                </child>
               </object>
             </child>
           </object>
         </child>
         <child>
-          <object class="GtkBox" id="footer">
-            <property name="spacing">16</property>
-            <property name="margin-start">24</property>
-            <property name="margin-end">16</property>
-            <property name="margin-top">6</property>
-            <property name="margin-bottom">6</property>
-            <style>
-              <class name="reading-footer"/>
-            </style>
+          <object class="GtkBox" id="text_options">
+            <property name="orientation">vertical</property>
+            <property name="spacing">12</property>
             <child>
-              <object class="GtkLabel" id="document_title">
+              <object class="GtkBox">
+                <property name="homogeneous">true</property>
+                <style>
+                  <class name="choices"/>
+                </style>
+                <child>
+                  <object class="GtkToggleButton">
+                    <property name="label">Light</property>
+                    <property name="action-name">win.palette</property>
+                    <property name="action-target">'light'</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkToggleButton">
+                    <property name="label">Warm</property>
+                    <property name="action-name">win.palette</property>
+                    <property name="action-target">'warm'</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkToggleButton">
+                    <property name="label">Dark</property>
+                    <property name="action-name">win.palette</property>
+                    <property name="action-target">'dark'</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkBox">
+                <property name="homogeneous">true</property>
+                <style>
+                  <class name="choices"/>
+                </style>
+                <child>
+                  <object class="GtkToggleButton">
+                    <property name="label">Serif</property>
+                    <property name="tooltip-text">Reading serif</property>
+                    <property name="action-name">win.font</property>
+                    <property name="action-target">'serif'</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkToggleButton">
+                    <property name="label">Sans</property>
+                    <property name="tooltip-text">Reading sans</property>
+                    <property name="action-name">win.font</property>
+                    <property name="action-target">'sans'</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkToggleButton">
+                    <property name="label">Publisher</property>
+                    <property name="tooltip-text">Publisher style</property>
+                    <property name="action-name">win.font</property>
+                    <property name="action-target">'publisher'</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="font_size_label">
+                <property name="label">Text size</property>
                 <property name="xalign">0</property>
-                <property name="ellipsize">end</property>
-                <property name="hexpand">true</property>
-                <property name="max-width-chars">50</property>
-                <style>
-                  <class name="caption"/>
-                  <class name="dim-label"/>
-                </style>
-              </object>
-            </child>
-            <child>
-              <object class="GtkButton" id="back_button">
-                <property name="icon-name">go-previous-symbolic</property>
-                <property name="tooltip-text">Back to previous passage (Alt+Left)</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child>
-              <object class="GtkButton" id="forward_button">
-                <property name="icon-name">go-next-symbolic</property>
-                <property name="tooltip-text">Forward (Alt+Right)</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child>
-              <object class="GtkButton" id="previous_button">
-                <property name="icon-name">pan-start-symbolic</property>
-                <property name="tooltip-text">Previous page</property>
-                <style>
-                  <class name="flat"/>
-                </style>
-              </object>
-            </child>
-            <child>
-              <object class="GtkLabel" id="position_label">
-                <property name="label">Ready to read</property>
                 <style>
                   <class name="caption"/>
                 </style>
               </object>
             </child>
             <child>
-              <object class="GtkButton" id="next_button">
-                <property name="icon-name">pan-end-symbolic</property>
-                <property name="tooltip-text">Next page</property>
+              <object class="GtkScale" id="font_size">
+                <property name="adjustment">
+                  <object class="GtkAdjustment">
+                    <property name="step-increment">1</property>
+                    <property name="page-increment">1</property>
+                  </object>
+                </property>
+                <accessibility>
+                  <relation name="labelled-by">font_size_label</relation>
+                </accessibility>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="line_height_label">
+                <property name="label">Line spacing</property>
+                <property name="xalign">0</property>
                 <style>
-                  <class name="flat"/>
+                  <class name="caption"/>
                 </style>
               </object>
             </child>
             <child>
-              <object class="GtkMenuButton" id="page_button">
-                <property name="icon-name">go-jump-symbolic</property>
-                <property name="tooltip-text">Go to page (Ctrl+L)</property>
+              <object class="GtkScale" id="line_height">
+                <property name="adjustment">
+                  <object class="GtkAdjustment">
+                    <property name="step-increment">0.1</property>
+                    <property name="page-increment">0.1</property>
+                  </object>
+                </property>
+                <accessibility>
+                  <relation name="labelled-by">line_height_label</relation>
+                </accessibility>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="text_width_label">
+                <property name="label">Reading width</property>
+                <property name="xalign">0</property>
                 <style>
-                  <class name="flat"/>
+                  <class name="caption"/>
                 </style>
               </object>
             </child>
+            <child>
+              <object class="GtkScale" id="text_width">
+                <property name="adjustment">
+                  <object class="GtkAdjustment">
+                    <property name="step-increment">20</property>
+                    <property name="page-increment">20</property>
+                  </object>
+                </property>
+                <accessibility>
+                  <relation name="labelled-by">text_width_label</relation>
+                </accessibility>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </property>
+  </object>
+  <object class="GtkPopover" id="go_to_page">
+    <property name="child">
+      <object class="GtkBox">
+        <property name="orientation">vertical</property>
+        <property name="spacing">8</property>
+        <property name="margin-top">12</property>
+        <property name="margin-bottom">12</property>
+        <property name="margin-start">12</property>
+        <property name="margin-end">12</property>
+        <child>
+          <object class="GtkLabel">
+            <property name="label">Go to page</property>
+            <property name="xalign">0</property>
+            <style>
+              <class name="heading"/>
+            </style>
+          </object>
+        </child>
+        <child>
+          <object class="GtkEntry" id="page_entry">
+            <property name="placeholder-text">Page number or label</property>
+            <property name="width-chars">18</property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkLabel" id="page_unknown">
+            <property name="label">This document has no such page.</property>
+            <property name="xalign">0</property>
+            <property name="visible">false</property>
+            <style>
+              <class name="caption"/>
+            </style>
           </object>
         </child>
       </object>

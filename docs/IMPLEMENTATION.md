@@ -1,6 +1,105 @@
 # Implementation and quality record
 
-Updated 24 December 2026 · Readero 0.1.1 personal preview
+Updated 25 December 2026 · Readero 0.1.1 personal preview
+
+## Shell review · 25 December 2026
+
+This review covers the window around the document: commands and their keys,
+menus, the sidebar, Back and Forward, Home, and how documents replace each other.
+None of it had been reviewed as a whole. One command was spelled out in up to
+seven places: a key handler, a list of keys to hold back, a button, a tooltip, the
+help text and two lists of buttons to hide or disable. No check ever pressed a key.
+
+- `shell/commands.rs` has one table. Each command is an action of the window with
+  its keys, its button and its line in the shortcut help. What can be used now is
+  derived in one place, `update_controls`.
+- `shell/sidebar.rs` and `shell/home.rs` own their widgets and tell the shell what
+  the reader chose. The sidebar keeps contents, bookmarks and matches, so nothing
+  that arrives late is lost and nothing has to be asked for again.
+- `history.rs` in the core library is Back and Forward, without a window. The same
+  pushing and popping had been written three times, only once with a limit.
+- Menus, popovers and choices are declared in `window.ui`. Following a changed file
+  (`reload.rs`), closing (`closing.rs`) and messages (`feedback.rs`) have left the
+  module that opens documents.
+
+Each defect below was reproduced natively with real input before it was fixed:
+
+- **No shortcut with a letter worked while the keyboard was set to Greek,** nor did
+  Undo in the notebook. The keys were compared with Latin letters. GTK finds
+  `Ctrl+F` by its place on the keyboard, but not a combination with Shift, because
+  it looks for the small letter where Shift gives the capital; those are found here.
+- **Opening a PDF with links could crash the application,** about once in ten
+  times when nothing of it was in the disk cache yet, as after a restart. Poppler
+  lists the annotations of a page, links among them, when it is first asked for
+  them, without a lock, and Papers asks from several threads as soon as a document
+  is shown. One job now lists them all first, which takes about 10 ms for 1,200
+  pages.
+- Papers drops the callback of a job on the thread that ran it, although it belongs
+  to the thread of the window. An opening that was given up could damage memory.
+  `pdf/job.rs` disconnects it first. This was found by the review and shown by
+  recording the thread, not by a crash.
+- **The menu of the page was the menu of a browser.** Its first choice was Reload,
+  which left the document blank for good. It now offers to copy and to save the
+  selected passage.
+- **Alt+Left on Home opened the last document at an old place,** and saved that place
+  over the one where the reader had stopped.
+- **One emoji could keep a search from ever finishing.** The words shown with a match
+  were cut at a fixed length, and the application refused the whole answer when that
+  cut a character in two. They are now cut between words, and no message can carry
+  half a character.
+- **Words typed into the notebook while the file was reloaded were lost,** as was the
+  keyboard focus of a search. Typing goes on now.
+- **A document that was just opened did not take any keys** until it was clicked: they
+  went to the button that had opened it. The document has the focus now, also when
+  it was opened behind a dialog, and so has the first choice of Home and of a failed
+  opening.
+- A file dropped on a document was ignored, and one dropped on the notebook left its
+  path in the notes. A file can be dropped anywhere, as Home has always said.
+- Ctrl+F and F8 opened the sidebar on Home, beside no document.
+- A search outlived its document. It ran again, unseen, in the next one, and marked
+  its matches there. It now ends with its document, and Escape also ends one whose
+  sidebar is closed.
+- Escape in a search in Focus closed the search and left Focus. It closes one thing
+  at a time. A sidebar that was opened in Focus stays when Focus is left.
+- Every step to another match was a step for Back, and took the keyboard focus out
+  of the notebook. Going through matches is one journey now: Back returns to where
+  it began, or to where the reader read on. The match in use is marked in the list,
+  and Enter in the search goes to the first one, also when it is not found yet.
+- Home greeted every reader as new for a moment, until it knew what was read, and
+  for good if the storage could not be used just then.
+- A document that could not be opened left a page without a way on.
+- After the first bookmark, the list went on asking for one.
+- Messages were read as markup, so one that quoted a `<` or `&` was not shown.
+- The appearance menu did not show what was in use. The shortcut help was a single
+  paragraph and had left out two keys. F10 did not open the menu.
+
+New are Ctrl+plus, Ctrl+minus and Ctrl+0 for the size of the page or the text,
+Ctrl+W and Ctrl+Q to close, and Ctrl+? for the shortcut help. The help needs
+libadwaita 1.8, which is part of the same GNOME release as the Papers version that
+was already required.
+
+Saved data is unchanged.
+
+The 21 native flows ran in an isolated Ubuntu 26.04 container with synthetic data
+and private Xvfb and D-Bus sessions, with WebKit's user-namespace sandbox disabled
+only there; this is not sandbox qualification. The new flow for commands runs for
+four documents. It presses real keys under a Latin and a Greek layout, clicks, and
+drops a file. Opening a PDF with cold caches crashed 11 of 125 times before and
+never in 200 times after, which is an observation, not a proof. There are 115 Rust tests,
+with strict Clippy, and 10 installer tests. The accessibility script failed in 11 of
+16 runs on the previous code, because it did not wait long enough; it now waits for
+what it needs. The changes were broken again on purpose in 37 ways, one at a time.
+Seven were not noticed at first. Five checks were sharpened until they were, and in
+the other two cases the code turned out to be unnecessary and is gone.
+
+The design was discussed with a second model before the work began. The independent
+review took four passes. It raised 17 points, most of them by its own native probes,
+among them the callback on the wrong thread and a list that had lost its names for
+assistive technology. Nothing blocks at the end.
+
+Not tried: Wayland, a real touchpad, a Greek input method with dead keys, and speech
+output. Shift+F10 in an EPUB or Markdown document opens a text menu of WebKitGTK's own
+that is of no use there.
 
 ## PDF reader review · 24 December 2026
 
@@ -795,15 +894,15 @@ The [PRD](MVP_PRD.md) remains the acceptance baseline. This preview is ready for
 
 - `document.rs` defines durable identity, settings, locators, and validation.
 - `notebook.rs` defines the versioned notebook, its saved passages and connected sections, and validation. `notebook/editor.rs` is the only way to change a loaded notebook; `notebook/history.rs` is its private, bounded undo history for text and connections, which coalesces typing by word. `passage.rs` defines quotations, their precise source ranges and exact contextual matching. `desktop/shell/notebook.rs` owns the live editor, responsive layout, asynchronous loading and save presentation; its editing and passages modules own native interaction. The existing reading-state worker retains and persists drafts.
-- `desktop/shell/opening.rs` owns candidate preparation, native readiness and cancellation, history/link requests, source watching, deferred reloads, and Home/Close transitions. Active reading state remains saveable until a replacement is ready; candidate failure retains the working reader. Its private state replaces the standalone save gate and caller-managed pending fields.
+- `desktop/shell/opening.rs` owns candidate preparation, native readiness and cancellation; `navigation.rs`, `reload.rs`, `home.rs` and `closing.rs` beside it own history and links, source watching and deferred reloads, Home, and Close. Active reading state remains saveable until a replacement is ready; candidate failure retains the working reader. Its private state replaces the standalone save gate and caller-managed pending fields.
 - `reading_state.rs` owns save retries, provisional identity reconciliation, Locate, recents removal, and bookmark-save ordering on one worker. It holds the only session-to-identity map and reconciles every record before it reaches the store. Operations enter its queue before their replies are awaited, and retained snapshots are independent of reply delivery. The shell supplies stable positions, debounce timers, and presentation; it reads the latest save status instead of replaying status from delayed replies.
 - `state.rs` owns schema v3 and the SQLite implementation: a stateless repository for transactional record updates, notebooks, bookmarks, recents, and relinking. Identity resolves from stored data only (an id match beats a path match, and the stored path wins); columns are authoritative over the JSON payload. Reading state uses this implementation directly, including real temporary SQLite databases in its tests.
 - `resource.rs` validates archive/resource limits and serves only capability-scoped resources. Every file read is bounded regardless of the size an archive declares. Markdown sidecars resolve within the source directory after canonicalization and must be regular files, judged by the opened file; EPUBs are not extracted to disk.
 - `markdown.rs` renders the defined dialect and owns the synthetic publication it is read through: content with stable content-block IDs, a nested outline, the package documents, and heading addresses.
 - `desktop/surface.rs` is what the shell reads through: one `Surface` over both readers, the `Event`s they send, and the `Target`s they go to.
-- `desktop/pdf.rs` and its modules adapt Papers: loading, links and contents, search, passages, and the reading position. `pdf/position.rs` alone moves the view, by the points `pdf/geometry.rs` finds; it tells the reader's movements from those of the layout. No Papers type leaves the module, except to the opt-in native checks.
+- `desktop/pdf.rs` and its modules adapt Papers: loading, links and contents, search, passages, and the reading position. `pdf/position.rs` alone moves the view, by the points `pdf/geometry.rs` finds; it tells the reader's movements from those of the layout. `pdf/job.rs` keeps callbacks off the threads of Papers. No Papers type leaves the module, except to the opt-in native checks.
 - `desktop/reflow.rs` owns WebKit setup, local resource delivery, lifecycle cancellation, and the messages exchanged with the page. The native bridge exists only in a named script world.
-- `desktop/shell.rs` coordinates a single active document; controls, home, navigation, and persistence live in separate modules.
+- `desktop/shell.rs` coordinates a single active document. Beside it, `commands.rs` is the table of what the reader can ask for, `controls.rs` has settings, Focus and the keyboard focus, `navigation.rs` has places and Back, `sidebar.rs` and `home.rs` are components that report what was chosen, and `persistence.rs` and `feedback.rs` save and speak. `history.rs` in the core library is Back and Forward.
 - `assets/surface.js` owns the reading position and the order of navigation and layout; `reader.js` connects it to the native side. `publication.js` loads and sanitizes sections and is the only user of the EPUB engine; `styles.js` combines publisher styles with the reader's appearance. `continuous.js` and `paged.js` are the two views behind one contract, `anchors.js` names and finds positions, and `passages.js` owns selected quotation capture, verification and indication. Continuous reading keeps at most five neighboring chapter frames, and more only while chapters are too short to fill a screen beyond each edge. The pinned foliate-js files have two local patches, listed in `vendor/README.md`. Papers' manual bindings add safe rectangle construction, selection-style access, and the rectangles of a match; generated bindings and the engine remain unchanged.
 
 Native calls remain on the GTK thread except work dispatched through Papers' scheduler. ZIP/Markdown resource work uses background tasks. PDFs have a 64 MiB page cache; reflow resources are tied to the active document. Search is capped at 500 displayed matches; EPUB and Markdown show them as they are found, a PDF when it has been searched. Save events coalesce at 750 ms with a two-second maximum requested interval; closing awaits a renderer checkpoint and the final save, with a visible failure and a choice to keep the window open. The checkpoint returns the last known place when navigation takes longer than 1.5 seconds, and has a three-second deadline.

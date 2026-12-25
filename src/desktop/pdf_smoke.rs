@@ -193,28 +193,6 @@ impl Shell {
         }
     }
 
-    fn history_lengths(&self) -> (usize, usize) {
-        (self.back.borrow().len(), self.forward.borrow().len())
-    }
-
-    fn rows(&self) -> Vec<String> {
-        let list = self.list();
-        (0..)
-            .map_while(|index| list.row_at_index(index))
-            .filter_map(|row| row.child()?.downcast::<gtk::Button>().ok()?.child())
-            .filter_map(|label| Some(label.downcast::<gtk::Label>().ok()?.text().into()))
-            .collect()
-    }
-
-    fn choose_row(&self, index: i32) {
-        self.list()
-            .row_at_index(index)
-            .and_then(|row| row.child())
-            .and_downcast::<gtk::Button>()
-            .expect("row to choose")
-            .emit_clicked();
-    }
-
     /// Whether a point of a page is in the view, by the page's square. The square
     /// may be out of view, so it is looked for from there.
     async fn is_in_view(self: &Rc<Self>, pdf: &Pdf, page: i32, (x, y): (f64, f64)) -> bool {
@@ -246,8 +224,8 @@ impl Shell {
     }
 
     async fn find_text(self: &Rc<Self>, query: &str) {
-        self.show_search();
-        self.entry().set_text(query);
+        self.run("find");
+        self.sidebar.entry().set_text(query);
         settle(900).await;
     }
 
@@ -532,8 +510,8 @@ impl Shell {
     async fn check_pdf_navigation(self: &Rc<Self>, pdf: &Rc<Pdf>) -> Value {
         let mut checks = json!({});
         let contents: Vec<_> = self
-            .toc
-            .borrow()
+            .sidebar
+            .contents()
             .iter()
             .map(|item| (item.label.clone(), item.depth))
             .collect();
@@ -567,7 +545,7 @@ impl Shell {
             for link in &links {
                 self.goto(mark_at(0, 24.0), false);
                 settle(200).await;
-                self.back.borrow_mut().clear();
+                self.history.take();
                 pdf.view()
                     .handle_link(&papers_document::Link::new(Some("A link"), link));
                 let at_once = self.pdf_page();
@@ -576,7 +554,7 @@ impl Shell {
                     at_once,
                     self.pdf_page(),
                     pdf.model().page(),
-                    self.back.borrow().len(),
+                    self.history_lengths().0,
                 ));
             }
             checks[format!("links_lead_to_pages_{mode:?}")] =
@@ -602,24 +580,19 @@ impl Shell {
         ));
         self.change_settings(|settings| settings.pdf_sizing = "width".into());
         rest(pdf).await;
-        let entry = self
-            .object::<gtk::MenuButton>("page_button")
-            .popover()
-            .and_then(|popover| popover.child()?.first_child()?.next_sibling())
-            .and_downcast::<gtk::Entry>()
-            .expect("page entry");
+        let entry = self.object::<gtk::Entry>("page_entry");
         self.goto(mark_at(2, 24.0), false);
         settle(200).await;
-        self.back.borrow_mut().clear();
+        self.history.take();
         entry.set_text("no such page");
         entry.emit_activate();
         checks["unknown_page_is_reported"] = json!(
-            self.back.borrow().is_empty() && self.pdf_page() == 2 && entry.has_css_class("error")
+            self.history_lengths().0 == 0 && self.pdf_page() == 2 && entry.has_css_class("error")
         );
         entry.set_text("3");
         entry.emit_activate();
         checks["page_label_is_followed"] = json!(
-            self.pdf_page() == 4 && self.back.borrow().len() == 1 && !entry.has_css_class("error")
+            self.pdf_page() == 4 && self.history_lengths().0 == 1 && !entry.has_css_class("error")
         );
         settle(200).await;
 
@@ -645,7 +618,7 @@ impl Shell {
             settings.pdf_sizing = "width".into();
             settings.mode = Mode::Scroll;
         });
-        self.back.borrow_mut().clear();
+        self.history.take();
         settle(300).await;
         checks
     }
@@ -654,26 +627,25 @@ impl Shell {
         let mut checks = json!({});
         self.goto(mark_at(0, 24.0), false);
         settle(200).await;
-        let back = self.back.take();
+        let history = self.history.take();
         self.goto(mark_at(3, 24.0), true);
         settle(200).await;
-        self.history(false);
+        self.step_history(false);
         settle(300).await;
         self.find_text("cartography").await;
         checks["searching_is_not_a_jump"] = json!(self.history_lengths() == (0, 1));
-        checks["match_has_page_label_and_words"] = json!(matches!(self.rows().as_slice(), [row]
+        checks["match_has_page_label_and_words"] =
+            json!(matches!(self.sidebar.lines().as_slice(), [row]
                 if row.starts_with("Page 4 · A cartography of quiet reading.")));
-        checks["one_match_is_counted"] = json!(self.label("search_status").text() == "1 match");
-        let kind = self.object::<gtk::DropDown>("sidebar_kind");
-        kind.set_selected(navigation::CONTENTS);
+        checks["one_match_is_counted"] = json!(self.sidebar.status() == "1 match");
+        self.sidebar.show(List::Contents);
         settle(100).await;
-        kind.set_selected(navigation::SEARCH);
+        self.sidebar.show(List::Search);
         settle(300).await;
-        checks["matches_return_with_their_list"] = json!(self.rows().len() == 1);
+        checks["matches_return_with_their_list"] = json!(self.sidebar.lines().len() == 1);
         // Contents that arrive late belong to their own list.
-        let contents = self.toc.borrow().clone();
-        self.show_contents(contents);
-        checks["late_contents_leave_matches"] = json!(self.rows().len() == 1);
+        self.sidebar.set_contents(self.sidebar.contents());
+        checks["late_contents_leave_matches"] = json!(self.sidebar.lines().len() == 1);
 
         // The line at the foot of the fifth page.
         let line = (50.0, 75.0 + 28.0 * 22.0 - 4.0);
@@ -683,7 +655,7 @@ impl Shell {
             self.find_text("Line 5.28").await;
             let mut shown = Vec::new();
             for _ in 0..2 {
-                self.choose_row(0);
+                self.sidebar.activate(0);
                 settle(400).await;
                 shown.push(self.is_in_view(pdf, 4, line).await);
                 // Away from it, and then the same match again.
@@ -691,7 +663,7 @@ impl Shell {
                 settle(200).await;
             }
             // The match is the place now, and stays in view.
-            self.choose_row(0);
+            self.sidebar.activate(0);
             let at_once = self.pdf_page();
             let other = if mode == Mode::Scroll {
                 Mode::Pages
@@ -708,7 +680,7 @@ impl Shell {
                 settings.pdf_sizing = "page".into();
             });
             rest(pdf).await;
-            self.choose_row(0);
+            self.sidebar.activate(0);
             rest(pdf).await;
             let mut kept = true;
             for (sizing, scale) in [("width", 1.0), ("custom", 3.0)] {
@@ -728,8 +700,8 @@ impl Shell {
             });
             self.goto(mark_at(0, 24.0), false);
             self.find_text("Line 5.").await;
-            self.choose_row(0);
-            self.choose_row(27);
+            self.sidebar.activate(0);
+            self.sidebar.activate(27);
             settle(400).await;
             checks[format!("last_match_chosen_wins_{mode:?}")] =
                 json!(self.is_in_view(pdf, 4, line).await);
@@ -751,8 +723,8 @@ impl Shell {
             ("with careful", 0, 1, 2.0),
         ] {
             self.find_text(query).await;
-            let found = self.rows().len();
-            self.choose_row(row);
+            let found = self.sidebar.lines().len();
+            self.sidebar.activate(row);
             rest(pdf).await;
             let at = (70.0, 75.0 + lines * 22.0 - 4.0);
             let right = found == matches
@@ -780,7 +752,7 @@ impl Shell {
             });
             self.find_text("Structured reading").await;
             for page in [7, 0, 5, 2] {
-                self.choose_row(page);
+                self.sidebar.activate(page);
                 rest(pdf).await;
                 reached &= self.is_in_view(pdf, page, (60.0, 71.0)).await;
             }
@@ -792,50 +764,45 @@ impl Shell {
             settings.pdf_sizing = "width".into();
         });
         // Matches of other words cannot be chosen while the entry waits.
-        self.entry().set_text("Structured reading!");
-        checks["old_matches_go_with_their_words"] = json!(self.rows().is_empty());
+        self.sidebar.entry().set_text("Structured reading!");
+        checks["old_matches_go_with_their_words"] = json!(self.sidebar.lines().is_empty());
         settle(500).await;
         // Next goes on from the match that was clicked.
         self.find_text("Keep").await;
-        self.choose_row(40);
-        self.next_search_result(true);
+        self.sidebar.activate(40);
+        self.run("next-match");
         let next = self.record_for_save().and_then(|r| r.locator);
-        self.choose_row(41);
+        self.sidebar.activate(41);
         checks["next_match_follows_the_chosen_one"] =
             json!(next.is_some() && next == self.record_for_save().and_then(|r| r.locator));
         self.find_text("zebra").await;
-        checks["no_match_is_said"] = json!(
-            self.label("search_status")
-                .text()
-                .starts_with("No matches.")
-        );
+        checks["no_match_is_said"] = json!(self.sidebar.status().starts_with("No matches."));
         // Leaving the list before the entry has passed on what was typed.
-        self.entry().set_text("Line 5.");
-        kind.set_selected(navigation::CONTENTS);
+        self.sidebar.entry().set_text("Line 5.");
+        self.sidebar.show(List::Contents);
         settle(500).await;
         checks["late_typing_leaves_contents"] =
-            json!(self.rows() == ["Preface", "Part one", "Chapter one"]);
-        kind.set_selected(navigation::SEARCH);
+            json!(self.sidebar.lines() == ["Preface", "Part one", "Chapter one"]);
+        self.sidebar.show(List::Search);
         settle(400).await;
-        checks["typed_words_are_searched_on_return"] = json!(self.rows().len() == 29);
+        checks["typed_words_are_searched_on_return"] = json!(self.sidebar.lines().len() == 29);
         // The window handles the key before the entry does.
         self.escape();
         settle(300).await;
-        self.show_search();
+        self.run("find");
         settle(300).await;
         checks["search_starts_anew_after_escape"] = json!(
-            self.entry().text().is_empty()
-                && self.rows().is_empty()
-                && self.label("search_status").text() == "Search the whole document."
+            self.sidebar.entry().text().is_empty()
+                && self.sidebar.lines().is_empty()
+                && self.sidebar.status() == "Search the whole document."
         );
-        self.entry().set_text("");
+        self.sidebar.entry().set_text("");
         settle(300).await;
         checks["empty_search_asks_for_words"] =
-            json!(self.label("search_status").text() == "Search the whole document.");
-        self.sidebar().set_reveal_child(false);
+            json!(self.sidebar.status() == "Search the whole document.");
+        self.show_sidebar(false);
         self.change_settings(|settings| settings.mode = Mode::Scroll);
-        self.back.replace(back);
-        self.forward.borrow_mut().clear();
+        self.history.replace(history);
         settle(300).await;
         checks
     }
@@ -1019,6 +986,31 @@ impl Shell {
         checks
     }
 
+    /// Papers drops what it was given to call on the thread that ran a job. What
+    /// belongs to the window has to be gone from it by then.
+    async fn check_abandoned_openings(&self, path: &std::path::Path) -> bool {
+        use std::sync::{Arc, Mutex};
+        use std::thread::{ThreadId, current};
+        struct Witness(Arc<Mutex<Vec<ThreadId>>>);
+        impl Drop for Witness {
+            fn drop(&mut self) {
+                self.0.lock().expect("witness").push(current().id());
+            }
+        }
+        let ends = Arc::new(Mutex::new(Vec::new()));
+        for attempt in 0..60 {
+            let witness = Witness(Arc::clone(&ends));
+            let loading = crate::desktop::pdf::Loading::start(path, move |_| {
+                let _ = &witness;
+            });
+            settle(attempt % 12).await;
+            drop(loading);
+        }
+        settle(1500).await;
+        let ends = ends.lock().expect("witnesses");
+        ends.len() == 60 && ends.iter().all(|end| *end == current().id())
+    }
+
     /// The saved place is shown however slowly the window gets to draw.
     async fn check_pdf_opening(self: &Rc<Self>, directory: &std::path::Path) -> Value {
         let mut checks = json!({});
@@ -1029,6 +1021,8 @@ impl Shell {
             .expect("open PDF")
             .path
             .clone();
+        checks["abandoned_openings_end_on_this_thread"] =
+            json!(self.check_abandoned_openings(&path).await);
         for (stall, page) in [(0, 5), (120, 6), (400, 3)] {
             self.goto(mark_at(page, DEPTH), false);
             settle(200).await;
@@ -1066,28 +1060,31 @@ impl Shell {
         let pdf = self.open_pdf().expect("unread PDF");
         rest(&pdf).await;
         settle(400).await;
-        let contents = self.toc.take();
-        self.find_text("cartography").await;
-        self.clear_navigation();
+        let contents = self.sidebar.contents();
+        self.sidebar.set_contents(Vec::new());
+        self.find_text("Line 5.").await;
         let other = directory.join("other.md");
         std::fs::write(&other, "# Another document").expect("document");
         crate::desktop::reflow::delay_next_start(4000);
         self.open(other);
         let mapped = self.wait_candidate().await;
         self.surface_event(self.generation(), Event::Contents(contents));
+        self.find_text("cartography").await;
         self.cancel_open();
-        settle(400).await;
-        checks["lists_return_after_a_cancelled_opening"] =
-            json!(mapped && self.toc.borrow().len() == 3 && self.rows().len() == 1);
+        checks["lists_arrive_during_a_cancelled_opening"] =
+            json!(mapped && self.sidebar.contents().len() == 3 && self.sidebar.lines().len() == 1);
         // Given up for a file that cannot be opened either.
         crate::desktop::reflow::delay_next_start(4000);
         self.open(directory.join("other.md"));
-        let mapped = self.wait_candidate().await;
-        self.clear_navigation();
+        let mapped = self.wait_candidate().await && !self.offers("next-match");
         self.open(directory.join("other.txt"));
         settle(400).await;
-        checks["lists_return_after_a_superseded_opening"] =
-            json!(mapped && !self.is_opening() && self.rows().len() == 1);
+        checks["matches_can_be_used_after_a_superseded_opening"] = json!(
+            mapped
+                && !self.is_opening()
+                && self.sidebar.lines().len() == 1
+                && self.offers("next-match")
+        );
         // Given up for closing the window, which then stays open.
         let database = rusqlite::Connection::open(directory.join("state/reading.sqlite3"))
             .expect("test database");
@@ -1100,7 +1097,7 @@ impl Shell {
         crate::desktop::reflow::delay_next_start(4000);
         self.open(directory.join("other.md"));
         let mapped = self.wait_candidate().await;
-        self.clear_navigation();
+        self.sidebar.entry().set_text("Line 5.");
         self.close();
         let mut kept_open = false;
         for _ in 0..100 {
@@ -1118,8 +1115,8 @@ impl Shell {
             }
         }
         settle(400).await;
-        checks["lists_return_after_a_failed_close"] =
-            json!(mapped && kept_open && self.rows().len() == 1);
+        checks["matches_arrive_during_a_failed_close"] =
+            json!(mapped && kept_open && self.sidebar.lines().len() == 29);
         self.escape();
         self.open(path.clone());
         self.wait_ready().await;

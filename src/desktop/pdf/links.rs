@@ -41,20 +41,22 @@ impl Pdf {
         {
             return;
         }
-        let outline = papers::JobLinks::new(document);
-        outline.connect_finished(glib::clone!(
-            #[weak(rename_to = pdf)]
-            self,
+        let weak = Rc::downgrade(self);
+        self.outline.replace(Some(Job::start(
+            papers::JobLinks::new(document),
+            papers::JobPriority::PriorityLow,
             move |job| {
+                let Some(pdf) = weak.upgrade() else {
+                    return;
+                };
                 let (mut entries, mut links) = (Vec::new(), Vec::new());
                 if let Some(model) = job.model() {
                     collect(&model, 0, &mut entries, &mut links);
                 }
                 pdf.contents.replace(links);
                 pdf.emit(Event::Contents(entries));
-            }
-        ));
-        outline.scheduler_push_job(papers::JobPriority::PriorityLow);
+            },
+        )));
     }
 
     /// The reader chose a link on the page.

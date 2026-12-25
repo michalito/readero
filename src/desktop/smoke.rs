@@ -1,9 +1,12 @@
 //! Opt-in native integration driver, excluded from ordinary builds.
+use super::sidebar::List;
 use super::*;
 use papers_document::prelude::*;
 use serde_json::{Value, json};
 use webkit6::prelude::*;
 
+#[path = "command_smoke.rs"]
+mod commands;
 #[path = "notebook_smoke.rs"]
 mod notebook;
 #[path = "notebook_controls_smoke.rs"]
@@ -88,6 +91,12 @@ impl Shell {
                         shell.close();
                         return;
                     }
+                    if std::env::var_os("READERO_SMOKE_COMMANDS").is_some() {
+                        report["commands"] = shell.check_commands(&directory).await;
+                        write_json(&directory.join("report.json"), &report);
+                        shell.close();
+                        return;
+                    }
                     if std::env::var_os("READERO_SMOKE_PASSAGES").is_some() {
                         report["passages"] = shell.check_passages(&directory, std::env::var_os("READERO_SMOKE_PASSAGES_RESTART").is_some()).await;
                         write_json(&directory.join("report.json"), &report);
@@ -131,31 +140,30 @@ impl Shell {
                     report["paged"] = shell.renderer_diagnostics().await;
                     report["mode_kept_locator"] = json!(shell.record_for_save().and_then(|r| r.locator) == scroll_locator);
                     shell.snapshot(&directory.join("04-pages.png")).await;
-                    let target = shell.toc.borrow().last().map(|item| item.target.clone());
+                    let target = shell.sidebar.contents().last().map(|item| item.target.clone());
                     if let Some(target) = target {
                         shell.goto(target, true);
                         settle(700).await;
                         report["jump_changed_locator"] = json!(shell.record_for_save().and_then(|r| r.locator) != scroll_locator);
                         report["jump"] = shell.renderer_diagnostics().await;
-                        shell.history(false);
+                        shell.step_history(false);
                         settle(700).await;
                         report["back_kept_locator"] = json!(shell.record_for_save().and_then(|r| r.locator) == scroll_locator);
                     }
-                    shell.bookmark();
+                    shell.run("bookmark");
                     shell.save();
-                    shell.show_search();
-                    shell.entry().set_text("reading");
+                    shell.run("find");
+                    shell.sidebar.entry().set_text("reading");
                     settle(1500).await;
                     shell.snapshot(&directory.join("05-search.png")).await;
-                    report["search_status"] = json!(shell.label("search_status").text().as_str());
-                    shell.next_search_result(true);
+                    report["search_status"] = json!(shell.sidebar.status());
+                    shell.run("next-match");
                     settle(500).await;
                     report["search_jump"] = shell.renderer_diagnostics().await;
-                    shell.history(false);
+                    shell.step_history(false);
                     settle(500).await;
-                    shell.sidebar().set_reveal_child(false);
-                    shell.entry().set_text("");
-                    shell.search("");
+                    shell.show_sidebar(false);
+                    shell.sidebar.end_search();
                     shell.toggle_focus();
                     settle(500).await;
                     shell.snapshot(&directory.join("06-focus.png")).await;
@@ -328,7 +336,7 @@ impl Shell {
         assert!(self.reading_state.save(Some(retained)).await.is_err());
         self.refresh_storage();
         lock.execute_batch("ROLLBACK").expect("unlock database");
-        self.render_home(&[record.clone()]);
+        self.home.set_recents(&[record.clone()]);
         checks["failed_save_recent_removal_clicked"] =
             json!(click_button(&self.content(), "Remove from recents"));
         self.reading_state
@@ -341,7 +349,7 @@ impl Shell {
         checks["recent_removal_clears_final_save_error"] =
             json!(!self.object::<adw::Banner>("save_banner").is_revealed());
         record.path = directory.join("missing-recent.md");
-        self.render_home(&[record.clone()]);
+        self.home.set_recents(&[record.clone()]);
         checks["continue_card_can_remove_missing_document"] =
             json!(click_button(&self.content(), "Remove from recents"));
         settle(250).await;
@@ -362,7 +370,7 @@ impl Shell {
         checks["continue_removal_keeps_bookmarks"] = json!(bookmarks == 1);
 
         // Delay removal, then open a document before the callback is delivered.
-        self.render_home(&[record.clone()]);
+        self.home.set_recents(&[record.clone()]);
         let delay = self.reading_state.barrier(Duration::from_millis(200));
         checks["delayed_recent_removal_clicked"] =
             json!(click_button(&self.content(), "Remove from recents"));
@@ -493,9 +501,8 @@ impl Shell {
         std::fs::create_dir_all(&fixture_dir).expect("invalid open fixtures");
         let generation = self.generation();
         let record = self.record_for_save().expect("current session");
-        let original_back = self.back.borrow().clone();
-        let original_forward = self.forward.borrow().clone();
-        let original_sidebar = self.sidebar().reveals_child();
+        let original_history = self.history_lengths();
+        let original_sidebar = self.sidebar.is_open();
         for (name, bytes) in [
             ("unsupported.txt", &b"not a reading document"[..]),
             ("empty.md", &b""[..]),
@@ -513,9 +520,8 @@ impl Shell {
                         .is_some_and(|current| current.id == record.id
                             && current.locator == record.locator
                             && current.settings == record.settings)
-                    && *self.back.borrow() == original_back
-                    && *self.forward.borrow() == original_forward
-                    && self.sidebar().reveals_child() == original_sidebar
+                    && self.history_lengths() == original_history
+                    && self.sidebar.is_open() == original_sidebar
                     && self.content().visible_child_name().as_deref() == Some("reader")
             );
         }
@@ -574,15 +580,13 @@ impl Shell {
                 !self.is_opening() && self.content().visible_child() == reader && self.is_ready()
             );
         }
-        let kind = self.object::<gtk::DropDown>("sidebar_kind");
-        let previous_kind = kind.selected();
-        self.show_search();
-        self.entry().set_text("reading");
-        for selected in [0, 1] {
-            kind.set_selected(selected);
+        let previous = self.sidebar.list();
+        self.run("find");
+        self.sidebar.entry().set_text("reading");
+        for list in [List::Contents, List::Bookmarks] {
+            self.sidebar.show(list);
             settle(250).await;
-            let row = self.list().row_at_index(0);
-            let status = self.label("search_status").text();
+            let shown = (self.sidebar.lines(), self.sidebar.status());
             self.surface_event(
                 self.generation(),
                 Event::Matches(Matches {
@@ -596,19 +600,17 @@ impl Shell {
                     complete: true,
                 }),
             );
-            checks[format!("late_search_preserves_sidebar_{selected}")] = json!(
-                self.list().row_at_index(0) == row && self.label("search_status").text() == status
-            );
+            checks[format!("late_search_preserves_{list:?}")] =
+                json!((self.sidebar.lines(), self.sidebar.status()) == shown);
         }
-        self.entry().set_text("");
-        kind.set_selected(2);
+        self.sidebar.end_search();
+        self.sidebar.show(List::Search);
         settle(400).await;
         checks["empty_search_keeps_its_prompt"] =
-            json!(self.label("search_status").text() == "Search the whole document.");
-        kind.set_selected(previous_kind);
-        let back = self.back.take();
-        let forward = self.forward.take();
-        self.sync_controls();
+            json!(self.sidebar.status() == "Search the whole document.");
+        self.sidebar.show(previous);
+        let history = self.history.take();
+        self.update_controls();
         self.surface_event(
             self.generation(),
             Event::Jump {
@@ -616,10 +618,9 @@ impl Shell {
             },
         );
         checks["internal_link_enables_back"] =
-            json!(self.button("back_button").is_sensitive() && self.back.borrow().len() == 1);
-        self.back.replace(back);
-        self.forward.replace(forward);
-        self.sync_controls();
+            json!(self.button("back_button").is_sensitive() && self.history_lengths() == (1, 0));
+        self.history.replace(history);
+        self.update_controls();
 
         let view = match self.surface.borrow().as_ref() {
             Some(Surface::Reflow(reader)) => Some(reader.view.clone()),
@@ -729,8 +730,8 @@ impl Shell {
         let mut checks = json!({});
         let original = self.record_for_save().expect("ready before traversal");
         let contents: Vec<_> = self
-            .toc
-            .borrow()
+            .sidebar
+            .contents()
             .iter()
             .filter_map(|item| match &item.target {
                 Target::Href(href) => Some(href.clone()),
@@ -806,7 +807,7 @@ impl Shell {
         }
         self.renderer_diagnostics().await;
         if !self.focus.get() {
-            self.sidebar().set_reveal_child(true);
+            self.show_sidebar(true);
             self.toggle_focus();
         }
         settle(400).await;
@@ -815,8 +816,8 @@ impl Shell {
         assert!(original.path.starts_with(directory));
         assert_eq!(original.format, Format::Markdown);
         let source = std::fs::read_to_string(&original.path).expect("read generated fixture");
-        self.push_history(original.locator.clone().expect("position"));
-        let history_size = self.back.borrow().len();
+        self.remember_place();
+        let history_size = self.history_lengths();
         for outcome in ["failure", "cancel", "invalid"] {
             let generation = self.generation();
             // Queue a reload first, then start the candidate before its async
@@ -855,7 +856,7 @@ impl Shell {
             std::fs::write(&original.path, &source).expect("edit while opening");
             settle(1100).await;
             checks[format!("reload_waits_for_candidate_{cancel}")] = json!(
-                self.is_opening() && self.generation() == generation && self.reload_pending()
+                self.is_opening() && self.generation() == generation && self.watch.is_pending()
             );
             if cancel {
                 self.cancel_open();
@@ -894,7 +895,8 @@ impl Shell {
                     && self.content().visible_child() == surface
                     && self.record_for_save().and_then(|r| r.locator) == original.locator
             );
-            checks[format!("blank_reload_keeps_watcher_{atomic}")] = json!(self.watching_source());
+            checks[format!("blank_reload_keeps_watcher_{atomic}")] =
+                json!(self.watch.is_watching());
             std::fs::write(&original.path, &source).expect("correct blank fixture");
             for _ in 0..100 {
                 settle(100).await;
@@ -971,10 +973,10 @@ impl Shell {
                     && !self.object::<gtk::Box>("footer").is_visible()
             );
             checks[format!("{prefix}_keeps_history")] =
-                json!(self.back.borrow().len() == history_size);
+                json!(self.history_lengths() == history_size);
         }
         self.toggle_focus();
-        checks["focus_exit_restores_sidebar"] = json!(self.sidebar().reveals_child());
+        checks["focus_exit_restores_sidebar"] = json!(self.sidebar.is_open());
         checks["markdown_has_reading_percentage"] =
             json!(self.label("position_label").text().ends_with("% read"));
         let before_link = self.record_for_save().expect("edited document ready");
@@ -997,22 +999,21 @@ impl Shell {
             checks["related_link_opens_heading"] =
                 json!(result.is_ok_and(|value| value.to_str() == "true"));
         }
-        self.history(false);
+        self.step_history(false);
         self.wait_ready().await;
         self.renderer_diagnostics().await;
         checks["cross_document_back_keeps_passage"] =
             json!(self.record_for_save().and_then(|r| r.locator) == before_link.locator);
-        self.history(true);
+        self.step_history(true);
         self.wait_ready().await;
         self.renderer_diagnostics().await;
         checks["cross_document_forward_keeps_passage"] =
             json!(self.record_for_save().and_then(|r| r.locator) == linked.locator);
-        self.history(false);
+        self.step_history(false);
         self.wait_ready().await;
         self.renderer_diagnostics().await;
-        self.back.borrow_mut().clear();
-        self.forward.borrow_mut().clear();
-        self.sync_controls();
+        self.history.take();
+        self.update_controls();
         checks
     }
 
@@ -1155,7 +1156,7 @@ impl Shell {
             .bookmarks(original.id.clone())
             .await
             .expect("existing bookmarks");
-        self.bookmark();
+        self.run("bookmark");
         let after = self
             .reading_state
             .bookmarks(original.id.clone())
@@ -1189,12 +1190,11 @@ impl Shell {
         self.open(original.path.clone());
         self.wait_ready().await;
         self.renderer_diagnostics().await;
-        let before = self.record_for_save().expect("return to source");
         let reader = self.content().visible_child();
-        self.push_history(before.locator.clone().expect("history target"));
+        self.remember_place();
         let delay = self.reading_state.barrier(Duration::from_millis(900));
         self.open(other.clone());
-        self.history(false);
+        self.step_history(false);
         delay.await.expect("delayed candidate");
         settle(800).await;
         checks["active_navigation_supersedes_candidate"] = json!(
@@ -1219,7 +1219,7 @@ impl Shell {
             self.home();
             let delay = self.reading_state.barrier(Duration::from_millis(700));
             self.open(original.path.clone());
-            self.history(forward);
+            self.step_history(forward);
             checks[format!("empty_history_keeps_first_open_{forward}")] = json!(self.is_opening());
             delay.await.expect("delayed first open");
             if self.is_opening() {
@@ -1284,10 +1284,25 @@ impl Shell {
             .revision;
         checks["source_recovers_after_lifecycle_checks"] =
             json!(self.wait_revision(&revision).await);
-        self.back.borrow_mut().clear();
-        self.forward.borrow_mut().clear();
-        self.sync_controls();
+        self.history.take();
+        self.update_controls();
         checks
+    }
+
+    /// Uses a command the way its keys, its button and its menu item do.
+    fn run(&self, command: &str) {
+        ActionGroupExt::activate_action(&self.window, command, None);
+    }
+
+    /// Whether a command can be used now.
+    fn offers(&self, command: &str) -> bool {
+        self.window.is_action_enabled(command)
+    }
+
+    /// How many steps there are back and forward.
+    fn history_lengths(&self) -> (usize, usize) {
+        let history = self.history.borrow();
+        (history.steps(false), history.steps(true))
     }
 
     async fn wait_candidate(&self) -> bool {
