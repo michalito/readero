@@ -232,12 +232,13 @@ try:
             wait_for(lambda: (node := named(reader, 'Save current location')) and
                      node.get_state_set().contains(Atspi.StateType.SENSITIVE))
             checks['notebook_location_action_exposed'] = activate(named(reader, 'Save current location'))
-            wait_for(lambda: named(reader, 'Passage reference name'))
+            checks['passage_details_accessible'] = activate(wait_for(lambda: named(reader, 'Details of ')))
+            name = wait_for(lambda: named(reader, 'Passage name', exact=True))
+            checks['passage_name_editable'] = bool(name and name.is_editable_text())
             rows = walk(reader)
-            checks['notebook_reference_name_exposed'] = any(name == 'Passage reference name' for _, name, _ in rows)
             checks['notebook_text_readable'] = any('An accessible notebook example.' in text for _, _, text in rows)
-            activate(named(reader, 'Remove passage reference'))
-            time.sleep(.2)
+            checks['passage_deletion_accessible'] = activate(named(reader, 'Delete saved passage'))
+            wait_for(lambda: named(reader, 'Details of ') is None)
             publication = text_node(reader, 'Good reading starts')
             quote_length = len('Good reading starts')
             whitespace_selected = bool(publication and
@@ -254,16 +255,17 @@ try:
             time.sleep(.3)
             checks['selected_passage_action_accessible'] = activate(named(reader, 'Save selected passage'))
             time.sleep(.5)
-            checks['selected_passage_saved'] = named(reader, 'Passage reference name') is not None
-            checks['quotation_details_accessible'] = activate(named(reader, 'Show saved quotation and source location'))
+            passage = wait_for(lambda: listed(reader, 'Good reading starts'))
+            checks['selected_passage_named_and_actionable'] = bool(passage and passage.is_action()
+                and passage.get_action_iface().get_n_actions() == 1)
+            checks['quotation_details_accessible'] = activate(named(reader, 'Details of Good reading starts'))
             quote = wait_for(lambda: named(reader, 'Saved quotation', exact=True))
             (output / 'quotation-tree.json').write_text(json.dumps(walk(reader), indent=2))
             checks['saved_quote_readable_and_read_only'] = bool(quote and quote.is_text()
                 and Atspi.Text.get_text(quote.get_text_iface(), 0, -1) == 'Good reading starts'
                 and not quote.get_state_set().contains(Atspi.StateType.EDITABLE))
-            key('Escape')
-            checks['connection_action_accessible'] = activate(named(reader, 'Connect this passage to notes'))
-            connect = wait_for(lambda: named(reader, 'Connect notes', exact=True))
+            checks['connection_action_accessible'] = activate(named(reader, 'Connect to notes', exact=True))
+            connect = wait_for(lambda: named(reader, 'Connect', exact=True))
             checks['notebook_selection_accessible'] = editor.get_text_iface().add_selection(3, 13)
             checks['connect_selected_notes_accessible'] = activate(connect)
             connected_source = wait_for(lambda:
@@ -271,8 +273,10 @@ try:
             checks['connected_source_name_and_location_exposed'] = bool(connected_source and
                 connected_source.get_name().split(' — ', 1)[1].strip())
             checks['connected_section_navigation_accessible'] = activate(connected_source)
+            editor.get_text_iface().set_caret_offset(5)
             checks['connection_removal_accessible'] = activate(wait_for(lambda:
-                named(reader, 'Remove connection; keep notes and passage')))
+                (remove := named(reader, 'Remove connection', exact=True)) and
+                remove.get_state_set().contains(Atspi.StateType.SHOWING) and remove))
             time.sleep(.3)
             if args.orca:
                 checks['orca_running'] = orca.poll() is None and speech.poll() is None
@@ -294,26 +298,33 @@ try:
                 checks['keyboard_can_redo'] = contents().endswith('abc')
                 key('Tab')
                 checks['keyboard_can_leave_editor'] = not editor.get_state_set().contains(Atspi.StateType.FOCUSED)
-                reference = named(reader, 'Passage reference name')
-                checks['keyboard_reaches_reference_name'] = tab_to(reference)
+                row = listed(reader, 'Good reading starts')
+                checks['keyboard_reaches_passage'] = tab_to(row)
+                details = named(reader, 'Details of Good reading starts')
+                checks['keyboard_reaches_passage_details'] = tab_to(details)
+                key('space')
+                checks['keyboard_reaches_passage_name'] = tab_to(
+                    wait_for(lambda: named(reader, 'Passage name', exact=True)))
                 key('Control_L', 'a')
                 key('e')
                 key('x')
-                checks['keyboard_can_rename_reference'] = Atspi.Text.get_text(reference.get_text_iface(), 0, -1) == 'ex'
-                checks['keyboard_reaches_reference_removal'] = tab_to(named(reader, 'Remove passage reference'))
+                key('Return')
+                checks['keyboard_can_rename_passage'] = listed(reader, 'ex') is not None
                 time.sleep(.6)
                 spoken = [line.split('SPEECH OUTPUT:', 1)[1] for line in orca_log.read_text()[start:].splitlines() if 'SPEECH OUTPUT:' in line]
                 checks['orca_announces_notebook_editor'] = any('Document notebook' in line for line in spoken)
                 checks['orca_announces_notebook_text'] = any('An accessible notebook example.' in line for line in spoken)
-                checks['orca_announces_reference_editor'] = any('Passage reference name' in line for line in spoken)
-                checks['orca_announces_reference_removal'] = any('Remove passage reference' in line for line in spoken)
+                checks['orca_announces_passage'] = any('Good reading starts' in line for line in spoken)
+                checks['orca_announces_passage_name'] = any('Passage name' in line for line in spoken)
                 (output / 'announcements.json').write_text(json.dumps(spoken, indent=2) + '\n')
-                checks['keyboard_reaches_reference_follow'] = tab_to(named(reader, 'Read this saved passage'), backwards=True)
-                key('space')
+                checks['keyboard_reaches_passage_again'] = tab_to(listed(reader, 'ex'), backwards=True)
+                key('Return')
                 checks['keyboard_follow_keeps_notebook_text'] = contents().endswith('abc')
-                tab_to(named(reader, 'Remove passage reference'))
+                tab_to(named(reader, 'Details of ex'))
                 key('space')
-                checks['keyboard_can_remove_reference'] = named(reader, 'Passage reference name') is None
+                tab_to(wait_for(lambda: named(reader, 'Delete saved passage')))
+                key('space')
+                checks['keyboard_can_delete_passage'] = bool(wait_for(lambda: listed(reader, 'ex') is None))
                 key('Control_L', 'Shift_L', 'n')
                 key('Control_L', 'Shift_L', 'n')
                 checks['keyboard_notebook_toggle_restores_text'] = contents().endswith('abc') and editor.get_state_set().contains(Atspi.StateType.SHOWING)

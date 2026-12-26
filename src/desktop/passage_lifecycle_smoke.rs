@@ -64,7 +64,7 @@ impl Shell {
                 *end += 1;
             }
         }
-        self.notebook_fixture(|d| {
+        self.notebook.fixture(|d| {
             d.passages[0] = stale.clone();
             Ok(())
         });
@@ -75,7 +75,7 @@ impl Shell {
             self.change_settings(|s| s.rotation = 270);
             settle(400).await;
         }
-        self.follow_saved_passage(&stale.id);
+        self.notebook.follow(&stale.id);
         settle(750).await;
         let recovered = self.notebook.draft().as_deref().unwrap().passages[0].clone();
         checks["recovered_target_updates_metadata_and_revision"] = json!(
@@ -118,13 +118,13 @@ impl Shell {
             checks["pdf_recovered_target_remains_verified_upright"] =
                 json!(self.target_verifies_directly(&recovered).await);
         }
-        self.notebook_undo(false);
+        self.notebook.step(false);
         checks["recovery_is_one_shared_history_action"] =
             json!(self.notebook.draft().as_deref().unwrap().passages[0] == stale);
-        self.notebook_undo(true);
+        self.notebook.step(true);
         checks["recovery_redo_restores_updated_target"] =
             json!(self.notebook.draft().as_deref().unwrap().passages[0] == recovered);
-        self.queue_notebook();
+        self.save_notebook();
         self.reading_state.barrier(Duration::ZERO).await.unwrap();
         let fresh =
             readero::reading_state::ReadingState::start(directory.join("state/reading.sqlite3"));
@@ -163,18 +163,17 @@ impl Shell {
                         quote.replace_range(..quote.chars().next().unwrap().len_utf8(), "§");
                     }
                 }
-                self.notebook_fixture(|draft| {
+                self.notebook.fixture(|draft| {
                     draft.passages.push(target.clone());
                     if removal == "connected_delete" {
                         draft.connect(0, 5, &target.id)?;
                     }
                     Ok(())
                 });
-                self.render_passages();
                 if mode == "connect" {
-                    self.begin_passage_connection(&target.id);
+                    self.notebook.connect_to(&target.id);
                 } else {
-                    self.follow_saved_passage(&target.id);
+                    self.notebook.follow(&target.id);
                     settle(600).await;
                     if let Some(dialog) = self
                         .window
@@ -185,7 +184,8 @@ impl Shell {
                     }
                     settle(150).await;
                 }
-                let (connect, relink, _) = self.notebook.passage_mode_probe(&target.id);
+                let connect = self.notebook.is_connecting();
+                let relink = self.notebook.relinking().is_some();
                 checks[format!("{mode}_{removal}_fixture_has_pending_mode")] =
                     json!(if mode == "connect" { connect } else { relink });
                 let delayed = mode == "relink"
@@ -195,15 +195,15 @@ impl Shell {
                     self.select_source_fixture().await;
                     settle(150).await;
                     self.delay_capture().await;
-                    self.save_selected_passage();
+                    self.save_selection();
                     settle(150).await;
                     checks["deleted_relink_fixture_has_pending_capture"] =
-                        json!(self.notebook.capture_probe().3);
+                        json!(self.words_probe().2);
                 }
                 if removal == "undo" {
-                    self.notebook_undo(false);
+                    self.notebook.step(false);
                 } else {
-                    self.delete_saved_passage(&target.id);
+                    self.notebook.delete_passage(&target.id);
                     if removal == "connected_delete" {
                         settle(100).await;
                         if let Some(dialog) = self
@@ -213,10 +213,11 @@ impl Shell {
                         {
                             click_button(&dialog, "Cancel");
                         }
-                        let (connect, relink, _) = self.notebook.passage_mode_probe(&target.id);
+                        let connect = self.notebook.is_connecting();
+                        let relink = self.notebook.relinking().is_some();
                         checks[format!("{mode}_cancelled_deletion_keeps_pending_mode")] =
                             json!(connect || relink);
-                        self.delete_saved_passage(&target.id);
+                        self.notebook.delete_passage(&target.id);
                         settle(100).await;
                         if let Some(dialog) = self
                             .window
@@ -227,11 +228,12 @@ impl Shell {
                         }
                     }
                 }
-                let (connect, relink, _) = self.notebook.passage_mode_probe(&target.id);
+                let connect = self.notebook.is_connecting();
+                let relink = self.notebook.relinking().is_some();
                 checks[format!("{mode}_{removal}_clears_removed_target")] = json!(
                     !connect
                         && !relink
-                        && !self.notebook.capture_probe().3
+                        && !self.words_probe().2
                         && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
                         && self.notebook.draft().as_deref().unwrap().sections == baseline.sections
                 );
@@ -246,8 +248,9 @@ impl Shell {
                 }
                 // Restore the saved passage and remove it again via the opposite
                 // history direction; ephemeral modes must never be resurrected.
-                self.notebook_undo(removal == "undo");
-                let (connect, relink, _) = self.notebook.passage_mode_probe(&target.id);
+                self.notebook.step(removal == "undo");
+                let connect = self.notebook.is_connecting();
+                let relink = self.notebook.relinking().is_some();
                 checks[format!("{mode}_{removal}_history_restores_reference_without_mode")] = json!(
                     !connect
                         && !relink
@@ -261,9 +264,9 @@ impl Shell {
                             .any(|r| r.id == target.id)
                 );
                 if mode == "connect" {
-                    self.begin_passage_connection(&target.id);
+                    self.notebook.connect_to(&target.id);
                 } else {
-                    self.follow_saved_passage(&target.id);
+                    self.notebook.follow(&target.id);
                     settle(600).await;
                     if let Some(dialog) = self
                         .window
@@ -274,12 +277,14 @@ impl Shell {
                     }
                     settle(150).await;
                 }
-                self.notebook_fixture(|_| Ok(()));
-                let (connect, relink, _) = self.notebook.passage_mode_probe(&target.id);
+                self.notebook.fixture(|_| Ok(()));
+                let connect = self.notebook.is_connecting();
+                let relink = self.notebook.relinking().is_some();
                 checks[format!("{mode}_{removal}_reconcile_preserves_existing_target")] =
                     json!(if mode == "connect" { connect } else { relink });
-                self.notebook_undo(removal != "undo");
-                let (connect, relink, _) = self.notebook.passage_mode_probe(&target.id);
+                self.notebook.step(removal != "undo");
+                let connect = self.notebook.is_connecting();
+                let relink = self.notebook.relinking().is_some();
                 checks[format!("{mode}_{removal}_history_removal_clears_reactivated_target")] = json!(
                     !connect
                         && !relink
@@ -287,16 +292,16 @@ impl Shell {
                 );
             }
         }
-        self.begin_passage_connection("removed-fixture-id");
+        self.notebook.connect_to("removed-fixture-id");
         checks["stale_connection_action_cannot_start_missing_target"] =
-            json!(!self.notebook.passage_mode_probe("removed-fixture-id").0);
+            json!(!self.notebook.is_connecting());
         self.select_source_fixture().await;
         settle(150).await;
-        self.save_selected_passage();
+        self.save_selection();
         settle(350).await;
         checks["capture_after_target_removal_is_normal"] = json!(
             self.window.visible_dialog().is_none()
-                && !self.notebook.relink_pending()
+                && !self.notebook.relinking().is_some()
                 && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
         );
         if matches!(self.surface.borrow().as_ref(), Some(Surface::Reflow(_))) {
@@ -319,7 +324,7 @@ impl Shell {
                 ))
                 .await;
                 settle(5500).await; // Previous retry toast must expire before this assertion.
-                self.follow_saved_passage(&original.id);
+                self.notebook.follow(&original.id);
                 let mut retried = false;
                 for _ in 0..130 {
                     settle(50).await;
@@ -334,20 +339,20 @@ impl Shell {
                 checks[format!("resolver_{failure}_reports_retry_without_relink")] = json!(
                     retried
                         && self.window.visible_dialog().is_none()
-                        && !self.notebook.passage_mode_probe(&original.id).2
+                        && !self.notebook.is_lost(&original.id)
                         && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
                         && self.notebook.draft().as_deref().unwrap().sections == baseline.sections
                 );
             }
             self.passage_script("JSON.stringify((globalThis.readeroResolvePassage=globalThis.smokeOriginalResolve,true))").await;
-            self.follow_saved_passage(&original.id);
+            self.notebook.follow(&original.id);
             settle(700).await;
             checks["resolver_retry_succeeds_without_replacing_passage"] = json!(
                 self.passage_is_highlighted().await
                     && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
             );
             self.passage_script("JSON.stringify((globalThis.readeroResolvePassage=()=>({status:'unresolved'}),true))").await;
-            self.follow_saved_passage(&original.id);
+            self.notebook.follow(&original.id);
             settle(300).await;
             if let Some(dialog) = self
                 .window
@@ -358,25 +363,23 @@ impl Shell {
             }
             settle(150).await;
             checks["verification_fixture_remembers_failed_exact_target"] =
-                json!(self.notebook.passage_mode_probe(&original.id).2);
-            self.notebook_fixture(|d| {
+                json!(self.notebook.is_lost(&original.id));
+            self.notebook.fixture(|d| {
                 d.passages[0].label.push_str(" verified after rename");
                 Ok(())
             });
             self.passage_script("JSON.stringify((globalThis.readeroResolvePassage=globalThis.smokeOriginalResolve,true))").await;
-            self.follow_saved_passage(&original.id);
+            self.notebook.follow(&original.id);
             settle(600).await;
-            checks["newer_success_retires_old_exact_target_failure"] = json!(
-                !self.notebook.passage_mode_probe(&original.id).2
-                    && self.passage_is_highlighted().await
-            );
-            self.notebook_undo(false);
+            checks["newer_success_retires_old_exact_target_failure"] =
+                json!(!self.notebook.is_lost(&original.id) && self.passage_is_highlighted().await);
+            self.notebook.step(false);
             checks["unrelated_undo_preserves_newer_successful_verification"] =
-                json!(!self.notebook.passage_mode_probe(&original.id).2);
-            self.notebook_undo(true);
-            self.notebook_undo(false);
+                json!(!self.notebook.is_lost(&original.id));
+            self.notebook.step(true);
+            self.notebook.step(false);
             checks["redo_then_undo_cannot_resurrect_superseded_failure"] = json!(
-                !self.notebook.passage_mode_probe(&original.id).2
+                !self.notebook.is_lost(&original.id)
                     && self.notebook.draft().as_deref().unwrap().passages == baseline.passages
             );
         }

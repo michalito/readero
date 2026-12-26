@@ -1,13 +1,14 @@
 use super::*;
+use readero::notebook::Notebook;
 
 impl Shell {
     pub(in crate::desktop::shell) async fn prepare_notebook_idle(self: &Rc<Self>) {
         self.wait_notebook().await;
-        if !self.notebook.panel.is_visible() {
+        if !self.notebook.panel().is_visible() {
             self.toggle_notebook();
         }
         self.notebook
-            .editor
+            .editor()
             .buffer()
             .set_text(&"Question → café 👩‍🔬\n\nWorked example 1:\n    x = 2;\n\n".repeat(2000));
         self.seed_connections(1000);
@@ -24,9 +25,9 @@ impl Shell {
             .passages
             .is_empty()
         {
-            self.attach_passage();
+            self.save_location_fixture();
         }
-        self.notebook_fixture(|d| {
+        self.notebook.fixture(|d| {
             let passage = d.passages[0].id.clone();
             let stride = d.text.chars().count() as i32 / count;
             d.sections = (0..count)
@@ -43,7 +44,7 @@ impl Shell {
 
     pub(in crate::desktop::shell) async fn settled_connections(&self) {
         let (send, receive) = async_channel::bounded(1);
-        glib::idle_add_local_full(super::super::notebook::decoration_priority(), move || {
+        glib::idle_add_local_full(super::super::notebook::refresh_priority(), move || {
             let _ = send.try_send(());
             glib::ControlFlow::Break
         });
@@ -52,7 +53,7 @@ impl Shell {
 
     pub(in crate::desktop::shell) async fn notebook_performance(self: &Rc<Self>) -> Value {
         self.wait_notebook().await;
-        if !self.notebook.panel.is_visible() {
+        if !self.notebook.panel().is_visible() {
             self.toggle_notebook();
         }
         self.window.set_default_size(1280, 820);
@@ -76,12 +77,12 @@ impl Shell {
                 "A long wrapped paragraph → café with a worked example. ".repeat(4800),
             ),
         ] {
-            let buffer = self.notebook.editor.buffer();
+            let buffer = self.notebook.editor().buffer();
             let start = Instant::now();
             buffer.set_text(&text);
             let replace_ms = start.elapsed().as_secs_f64() * 1000.0;
             settle(500).await;
-            let adjustment = self.notebook.scroll.vadjustment();
+            let adjustment = self.notebook.scroll().vadjustment();
             adjustment.set_value((adjustment.upper() - adjustment.page_size()) * 0.8);
             settle(100).await;
             let mut anchor_ms = Vec::new();
@@ -100,7 +101,7 @@ impl Shell {
                 buffer.insert_at_cursor("x");
                 edit_ms.push(start.elapsed().as_secs_f64() * 1000.0);
                 let start = Instant::now();
-                self.queue_notebook();
+                self.save_notebook();
                 queue_ms.push(start.elapsed().as_secs_f64() * 1000.0);
                 self.reading_state.save(None).await.unwrap();
                 durable_ms.push(start.elapsed().as_secs_f64() * 1000.0);
@@ -113,7 +114,7 @@ impl Shell {
             }));
         }
         for (repetitions, connections) in [(2000, 100), (20000, 1000)] {
-            let buffer = self.notebook.editor.buffer();
+            let buffer = self.notebook.editor().buffer();
             let text = "Question → café 👩‍🔬
 
 Worked example 1:
@@ -136,13 +137,13 @@ Worked example 1:
                 self.settled_connections().await;
                 editing.push(started.elapsed().as_secs_f64() * 1000.0);
                 let started = Instant::now();
-                self.notebook_fixture(|d| {
+                self.notebook.fixture(|d| {
                     let id = d.sections[0].id.clone();
                     let passage = d.passages[0].id.clone();
                     d.disconnect(&id, &passage);
                     Ok(())
                 });
-                self.notebook_undo(false);
+                self.notebook.step(false);
                 self.settled_connections().await;
                 linking.push(started.elapsed().as_secs_f64() * 1000.0);
                 settle(30).await;
@@ -169,12 +170,12 @@ Worked example 1:
         self.toggle_notebook();
         settle(700).await;
         checks["notebook_process_restart_restores_selection"] = json!(
-            self.notebook.editor.buffer().cursor_position() == 12
+            self.notebook.editor().buffer().cursor_position() == 12
                 && self
                     .notebook
-                    .editor
+                    .editor()
                     .buffer()
-                    .iter_at_mark(&self.notebook.editor.buffer().selection_bound())
+                    .iter_at_mark(&self.notebook.editor().buffer().selection_bound())
                     .offset()
                     == 3
         );
@@ -201,43 +202,42 @@ Worked example 1:
                 .emit_by_name::<()>("handle-link", &[&target, &Option::<glib::Object>::None]);
             checks["notebook_pdf_link_accepts_missing_origin"] = json!(true);
         }
-        if !self.notebook.panel.is_visible() {
+        if !self.notebook.panel().is_visible() {
             self.toggle_notebook();
         }
         settle(800).await;
         for _ in 0..10 {
-            let buffer = self.notebook.editor.buffer();
+            let buffer = self.notebook.editor().buffer();
             buffer.set_text(&"A line of notebook text.\n".repeat(2000));
             settle(25).await;
             self.notebook
-                .editor
+                .editor()
                 .scroll_to_iter(&mut buffer.end_iter(), 0.0, true, 0.0, 0.0);
             settle(30).await;
-            self.activate_notebook(None);
-            self.activate_notebook(Some(original.clone()));
+            self.change_notebook(None);
             self.wait_notebook().await;
-            if !self.notebook.panel.is_visible() {
+            if !self.notebook.panel().is_visible() {
                 self.toggle_notebook();
             }
         }
         checks["notebook_reset_during_scroll_animation"] = json!(true);
-        let buffer = self.notebook.editor.buffer();
+        let buffer = self.notebook.editor().buffer();
         let body = "Question → café 👩‍🔬\n\nWorked example 1:\n    x = 2;\n\n".repeat(2000);
         buffer.begin_user_action();
         buffer.insert_at_cursor(&body);
         buffer.end_user_action();
-        self.notebook_undo(false);
+        self.notebook.step(false);
         checks["notebook_native_undo"] = json!(buffer.char_count() == 0);
-        self.notebook_undo(true);
+        self.notebook.step(true);
         checks["notebook_native_redo"] =
             json!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) == body);
         buffer.select_range(&buffer.iter_at_offset(51), &buffer.iter_at_offset(10));
-        self.notebook.editor.grab_focus();
+        self.notebook.editor().grab_focus();
         self.button("next_button").emit_clicked();
         settle(800).await;
         checks["notebook_turn_keeps_focus_and_selection"] = json!(
             gtk::prelude::RootExt::focus(&self.window).as_ref()
-                == Some(self.notebook.editor.upcast_ref())
+                == Some(self.notebook.editor().upcast_ref())
                 && !self.button("next_button").gets_focus_on_click()
                 && buffer.cursor_position() == 51
                 && buffer.iter_at_mark(&buffer.selection_bound()).offset() == 10
@@ -249,63 +249,42 @@ Worked example 1:
                     if page == saved)
             );
         }
-        self.attach_passage();
+        self.save_location_fixture();
         let saved = self.notebook.draft().as_deref().unwrap().passages[0].clone();
         self.turn(true);
         settle(800).await;
-        self.attach_passage();
+        self.save_location_fixture();
         checks["notebook_references_are_snapshots"] = json!(
             self.notebook.draft().as_deref().unwrap().passages.len() == 2
                 && self.notebook.draft().as_deref().unwrap().passages[0] == saved
         );
-        let row = self
-            .notebook
-            .passage_list
-            .row_at_index(0)
-            .unwrap()
-            .child()
-            .unwrap()
-            .downcast::<gtk::Box>()
-            .unwrap();
-        let name = row
-            .first_child()
-            .unwrap()
-            .next_sibling()
-            .unwrap()
-            .downcast::<gtk::Box>()
-            .unwrap()
-            .first_child()
-            .unwrap()
-            .downcast::<gtk::Entry>()
-            .unwrap();
+        let name = self.notebook.open_details(&saved.id);
         name.set_text("Worked example 1");
+        name.emit_activate();
         checks["notebook_reference_can_be_named"] = json!(
             self.notebook.draft().as_deref().unwrap().passages[0].label == "Worked example 1"
         );
+        settle(150).await;
         checks.as_object_mut().unwrap().extend(
-            self.check_reference_controls(&saved.id)
+            self.check_passage_details(&saved.id)
                 .await
                 .as_object()
                 .unwrap()
                 .clone(),
         );
-        let row = self
-            .notebook
-            .passage_list
-            .row_at_index(1)
-            .unwrap()
-            .child()
-            .unwrap()
-            .downcast::<gtk::Box>()
-            .unwrap();
-        row.last_child()
-            .unwrap()
-            .downcast::<gtk::Button>()
-            .unwrap()
-            .emit_clicked();
+        let second = self.notebook.draft().as_deref().unwrap().passages[1]
+            .id
+            .clone();
+        self.notebook.open_details(&second);
+        settle(150).await;
+        let row = self.notebook.passage_row(&second).expect("second row");
+        click_button(&row, "Delete saved passage");
+        settle(150).await;
+        // Selecting a name took the primary selection from the notes.
+        buffer.select_range(&buffer.iter_at_offset(51), &buffer.iter_at_offset(10));
         checks["notebook_reference_removal_is_explicit"] =
             json!(self.notebook.draft().as_deref().unwrap().passages.len() == 1);
-        self.attach_passage();
+        self.save_location_fixture();
         self.change_settings(|settings| {
             settings.mode = if settings.mode == Mode::Pages {
                 Mode::Scroll
@@ -371,7 +350,7 @@ Worked example 1:
             Some(Surface::Pdf(pdf)) => pdf.model().page(),
             _ => -1,
         };
-        self.notebook.editor.grab_focus();
+        self.notebook.editor().grab_focus();
         self.toggle_notebook();
         checks["notebook_hiding_editor_returns_focus"] = json!(
             gtk::prelude::RootExt::focus(&self.window).as_ref()
@@ -379,14 +358,14 @@ Worked example 1:
         );
         self.toggle_notebook();
         checks["notebook_hide_show_keeps_undo_and_selection"] = json!(
-            self.notebook.can_undo()
+            self.notebook.can_step(false)
                 && buffer.cursor_position() == 51
                 && buffer.iter_at_mark(&buffer.selection_bound()).offset() == 10
         );
         if checks["notebook_hide_show_keeps_undo_and_selection"] != true {
             eprintln!(
                 "CONTROL_CONTEXT undo={} cursor={} selection={}",
-                self.notebook.can_undo(),
+                self.notebook.can_step(false),
                 buffer.cursor_position(),
                 buffer.iter_at_mark(&buffer.selection_bound()).offset()
             );
@@ -395,7 +374,7 @@ Worked example 1:
         buffer.insert(&mut buffer.end_iter(), "Focus must flush this edit.");
         buffer.end_user_action();
         self.toggle_focus();
-        checks["notebook_focus_hides_panel"] = json!(!self.notebook.panel.is_visible());
+        checks["notebook_focus_hides_panel"] = json!(!self.notebook.panel().is_visible());
         checks["notebook_focus_mode_focuses_reader"] = json!(
             gtk::prelude::RootExt::focus(&self.window)
                 .is_some_and(|widget| widget.is_ancestor(&self.content()))
@@ -407,51 +386,100 @@ Worked example 1:
                 && saved_on_focus.visible
         );
         self.toggle_focus();
-        checks["notebook_focus_restores_panel"] = json!(self.notebook.panel.is_visible());
-        self.notebook_undo(false);
+        checks["notebook_focus_restores_panel"] = json!(self.notebook.panel().is_visible());
+        self.notebook.step(false);
         buffer.select_range(&buffer.iter_at_offset(51), &buffer.iter_at_offset(10));
         self.toggle_focus();
         self.toggle_notebook();
         checks["notebook_shortcut_from_focus_shows_previously_visible_panel"] = json!(
             !self.focus.get()
-                && self.notebook.panel.is_visible()
+                && self.notebook.panel().is_visible()
                 && self.notebook.draft().as_deref().unwrap().visible
         );
         checks["notebook_shortcut_from_focus_restores_editor_focus"] = json!(
             gtk::prelude::RootExt::focus(&self.window)
-                .is_some_and(|widget| widget.is_ancestor(&self.notebook.panel))
+                .is_some_and(|widget| widget.is_ancestor(self.notebook.panel()))
         );
         self.toggle_notebook();
         self.toggle_focus();
         self.toggle_notebook();
         checks["notebook_shortcut_from_focus_shows_previously_hidden_panel"] = json!(
             !self.focus.get()
-                && self.notebook.panel.is_visible()
+                && self.notebook.panel().is_visible()
                 && self.notebook.draft().as_deref().unwrap().visible
         );
         self.toggle_notebook();
         checks["notebook_shortcut_after_focus_can_hide_panel"] = json!(
-            !self.notebook.panel.is_visible() && !self.notebook.draft().as_deref().unwrap().visible
+            !self.notebook.panel().is_visible()
+                && !self.notebook.draft().as_deref().unwrap().visible
         );
         self.toggle_notebook();
         self.window.set_default_size(760, 820);
         settle(700).await;
         checks["notebook_narrow_layout_stacks"] = json!(
-            self.notebook.split.orientation() == gtk::Orientation::Vertical
+            self.notebook.split().orientation() == gtk::Orientation::Vertical
                 && self.content().height() >= 150
-                && self.notebook.editor.height() >= 60
+                && self.notebook.editor().height() >= 60
         );
         self.snapshot(&directory.join("notebook-narrow.png")).await;
         self.window.set_default_size(760, 480);
         settle(500).await;
         checks["notebook_short_window_keeps_both_surfaces_usable"] =
-            json!(self.content().height() >= 180 && self.notebook.editor.height() >= 60);
+            json!(self.content().height() >= 180 && self.notebook.editor().height() >= 60);
         self.snapshot(&directory.join("notebook-short.png")).await;
+        // A long name, in the lowest window, in every arrangement.
+        let named = self.notebook.draft().as_deref().unwrap().passages[1]
+            .id
+            .clone();
+        let long = "A name that is a good deal longer than the pane is wide, as names of saved \
+                    passages often are when nobody has changed them";
+        let name = |label: &str| {
+            self.notebook.fixture(|notebook| {
+                notebook.passages[1].label = label.into();
+                Ok(())
+            });
+        };
+        let before = self.notebook.draft().as_deref().unwrap().passages[1].clone();
+        let text = gtk::Settings::default().expect("settings of the display");
+        let usual = text.gtk_font_name();
+        for (size, width, sidebar) in [
+            ("usual", 700, true),
+            ("usual", 760, false),
+            ("usual", 920, false),
+            ("usual", 1280, false),
+            ("large", 700, true),
+            ("large", 1280, false),
+        ] {
+            text.set_gtk_font_name(match size {
+                "large" => Some("Sans 17"),
+                _ => usual.as_deref(),
+            });
+            self.window.set_default_size(width, 450);
+            self.show_sidebar(sidebar);
+            name("Short");
+            self.notebook.connect_to(&named);
+            settle(500).await;
+            // It is given a longer name while it is named there.
+            name(long);
+            settle(500).await;
+            checks[format!("notebook_fits_with_{size}_text_at_{width}")] = json!(
+                self.notebook.is_contained()
+                    && self.notebook.editor().width() > 250
+                    && self.content().height() >= 200
+            );
+            let picture = format!("notebook-task-{size}-{width}.png");
+            self.snapshot(&directory.join(picture)).await;
+            self.notebook.cancel_task();
+        }
+        text.set_gtk_font_name(usual.as_deref());
+        self.show_sidebar(false);
+        name(&before.label);
+        buffer.select_range(&buffer.iter_at_offset(51), &buffer.iter_at_offset(10));
         self.window.set_default_size(1280, 820);
         settle(700).await;
         checks["notebook_wide_layout_is_beside_reader"] =
-            json!(self.notebook.split.orientation() == gtk::Orientation::Horizontal);
-        self.notebook.scroll.vadjustment().set_value(440.0);
+            json!(self.notebook.split().orientation() == gtk::Orientation::Horizontal);
+        self.notebook.scroll().vadjustment().set_value(440.0);
         settle(100).await;
         self.save();
         self.reading_state.save(None).await.expect("notebook flush");
@@ -508,45 +536,69 @@ Worked example 1:
         self.wait_notebook().await;
         settle(700).await;
         checks["notebook_reopen_restores_editing_context"] = json!(
-            self.notebook.editor.buffer().text(
-                &self.notebook.editor.buffer().start_iter(),
-                &self.notebook.editor.buffer().end_iter(),
+            self.notebook.editor().buffer().text(
+                &self.notebook.editor().buffer().start_iter(),
+                &self.notebook.editor().buffer().end_iter(),
                 true
             ) == body
-                && self.notebook.editor.buffer().cursor_position() == 51
+                && self.notebook.editor().buffer().cursor_position() == 51
                 && self.notebook.top() == saved.top
-                && self.notebook.panel.is_visible()
+                && self.notebook.panel().is_visible()
         );
         checks["notebook_reopen_restores_selection"] = json!(
             self.notebook
-                .editor
+                .editor()
                 .buffer()
-                .iter_at_mark(&self.notebook.editor.buffer().selection_bound())
+                .iter_at_mark(&self.notebook.editor().buffer().selection_bound())
                 .offset()
                 == saved.selection
         );
         if checks["notebook_reopen_restores_editing_context"] != true {
             eprintln!(
                 "NOTEBOOK_REOPEN cursor={} selection={} top={} expected_top={} visible={} chars={}",
-                self.notebook.editor.buffer().cursor_position(),
+                self.notebook.editor().buffer().cursor_position(),
                 self.notebook
-                    .editor
+                    .editor()
                     .buffer()
-                    .iter_at_mark(&self.notebook.editor.buffer().selection_bound())
+                    .iter_at_mark(&self.notebook.editor().buffer().selection_bound())
                     .offset(),
                 self.notebook.top(),
                 saved.top,
-                self.notebook.panel.is_visible(),
-                self.notebook.editor.buffer().char_count()
+                self.notebook.panel().is_visible(),
+                self.notebook.editor().buffer().char_count()
             );
         }
         if original.format == Format::Markdown {
-            let buffer_before = self.notebook.editor.buffer();
+            let buffer_before = self.notebook.editor().buffer();
+            // The reader is asked about a passage while the file changes.
+            let passages = self.notebook.draft().as_deref().unwrap().passages.clone();
+            let last = passages.last().unwrap().id.clone();
+            self.notebook
+                .fixture(|notebook| notebook.connect(0, 4, &last))
+                .unwrap();
+            self.notebook.delete_passage(&last);
+            settle(200).await;
             self.reload(original.path.clone());
             self.wait_ready().await;
             settle(500).await;
+            let question = self.window.visible_dialog();
+            let question = question.and_downcast::<adw::AlertDialog>();
+            assert!(
+                question.is_some_and(|question| click_button(&question, "Delete and disconnect"))
+            );
+            settle(300).await;
+            checks["confirmed_deletion_survives_a_reload"] =
+                json!(self.notebook.passage(&last).is_none());
+            self.notebook.step(false);
+            self.notebook.step(false);
+            checks["confirmed_deletion_is_undone"] =
+                json!(self.notebook.draft().as_deref().unwrap().passages == passages);
+            buffer_before.select_range(
+                &buffer_before.iter_at_offset(51),
+                &buffer_before.iter_at_offset(10),
+            );
             checks["notebook_reload_retains_live_buffer"] = json!(
-                self.notebook.editor.buffer() == buffer_before
+                self.notebook.editor().buffer() == buffer_before
                     && buffer_before.cursor_position() == 51
                     && buffer_before.char_count() == body.chars().count() as i32
             );
@@ -560,7 +612,7 @@ Worked example 1:
             BEGIN SELECT RAISE(FAIL, 'notebook test failure'); END;",
             )
             .unwrap();
-        let buffer = self.notebook.editor.buffer();
+        let buffer = self.notebook.editor().buffer();
         buffer.place_cursor(&buffer.end_iter());
         buffer.insert_at_cursor("Retained after a failed save.");
         self.save();
@@ -568,8 +620,8 @@ Worked example 1:
         settle(100).await;
         checks["notebook_save_failure_visible"] = json!(
             self.object::<adw::Banner>("save_banner").is_revealed()
-                && self.notebook.retry.is_visible()
-                && self.notebook.editor.is_editable()
+                && self.notebook.trouble().is_visible()
+                && self.notebook.editor().is_editable()
         );
         let other = directory.join("notebook-other.md");
         std::fs::write(&other, "# Other notebook\n\nIndependent document.").unwrap();
@@ -577,7 +629,7 @@ Worked example 1:
         self.wait_ready().await;
         self.wait_notebook().await;
         checks["notebook_switch_isolates_documents"] =
-            json!(self.notebook.editor.buffer().char_count() == 0);
+            json!(self.notebook.editor().buffer().char_count() == 0);
         self.open(original.path.clone());
         if let Ok(password) = std::env::var("READERO_SMOKE_PASSWORD") {
             self.unlock_fixture(&password).await;
@@ -586,11 +638,11 @@ Worked example 1:
         self.wait_notebook().await;
         checks["notebook_unsaved_draft_survives_switch"] = json!(
             self.notebook
-                .editor
+                .editor()
                 .buffer()
                 .text(
-                    &self.notebook.editor.buffer().start_iter(),
-                    &self.notebook.editor.buffer().end_iter(),
+                    &self.notebook.editor().buffer().start_iter(),
+                    &self.notebook.editor().buffer().end_iter(),
                     true
                 )
                 .ends_with("Retained after a failed save.")
@@ -602,10 +654,9 @@ Worked example 1:
             self.select_source_fixture().await;
             settle(100).await;
             self.delay_capture().await;
-            self.save_selected_passage();
+            self.save_selection();
             settle(100).await;
-            checks["failed_close_fixture_has_pending_capture"] =
-                json!(self.notebook.capture_probe().3);
+            checks["failed_close_fixture_has_pending_capture"] = json!(self.words_probe().2);
         }
         self.close();
         delivery.send(()).await.unwrap();
@@ -621,7 +672,7 @@ Worked example 1:
                 .and_downcast::<adw::AlertDialog>()
             {
                 checks["notebook_failed_close_explains_draft_loss"] = json!(
-                    dialog.body().contains("notebook") && !self.notebook.panel.is_sensitive()
+                    dialog.body().contains("notebook") && !self.notebook.panel().is_sensitive()
                 );
                 kept_open = click_button(&dialog, "Keep open");
                 break;
@@ -633,7 +684,7 @@ Worked example 1:
             settle(150).await;
             self.select_source_fixture().await;
             settle(150).await;
-            let (_, available, sensitive, pending) = self.notebook.capture_probe();
+            let (available, sensitive, pending) = self.words_probe();
             checks["failed_close_retires_capture_and_recovers_save"] = json!(
                 !pending
                     && available
@@ -643,14 +694,14 @@ Worked example 1:
         }
         checks["notebook_failed_close_keeps_editor_and_draft"] = json!(
             kept_open
-                && self.notebook.editor.is_editable()
+                && self.notebook.editor().is_editable()
                 && self
                     .notebook
-                    .editor
+                    .editor()
                     .buffer()
                     .text(
-                        &self.notebook.editor.buffer().start_iter(),
-                        &self.notebook.editor.buffer().end_iter(),
+                        &self.notebook.editor().buffer().start_iter(),
+                        &self.notebook.editor().buffer().end_iter(),
                         true
                     )
                     .ends_with("Retained after a failed save.")
@@ -665,7 +716,7 @@ Worked example 1:
             .expect("notebook recovery");
         settle(100).await;
         checks["notebook_retry_clears_failure"] = json!(
-            !self.notebook.retry.is_visible()
+            !self.notebook.trouble().is_visible()
                 && !self.object::<adw::Banner>("save_banner").is_revealed()
         );
         let saved = self.reading_state.notebook(original.clone()).await.unwrap();
@@ -685,10 +736,12 @@ Worked example 1:
         self.wait_ready().await;
         settle(300).await;
         self.toggle_notebook();
+        settle(300).await;
         checks["notebook_failed_load_is_not_editable_empty_text"] = json!(
             self.notebook.draft().is_none()
-                && !self.notebook.editor.is_editable()
-                && self.notebook.retry.is_visible()
+                && !self.notebook.has_text_on_show()
+                && self.notebook.trouble().is_visible()
+                && self.notebook.is_contained()
         );
         database
             .execute(
@@ -696,7 +749,7 @@ Worked example 1:
                 rusqlite::params![json, original.id],
             )
             .unwrap();
-        self.notebook.retry.emit_clicked();
+        assert!(click_button(self.notebook.trouble(), "Retry"));
         self.wait_notebook().await;
         checks["notebook_load_retry_recovers_original"] = json!(
             self.notebook
@@ -706,15 +759,15 @@ Worked example 1:
         );
         // A soft-wrapped paragraph has only one logical line. Restore the
         // visible passage within it, rather than jumping to the paragraph start.
-        if !self.notebook.panel.is_visible() {
+        if !self.notebook.panel().is_visible() {
             self.toggle_notebook();
         }
         self.notebook
-            .editor
+            .editor()
             .buffer()
             .set_text(&"A long wrapped paragraph → café with a worked example. ".repeat(1000));
         settle(300).await;
-        self.notebook.scroll.vadjustment().set_value(440.0);
+        self.notebook.scroll().vadjustment().set_value(440.0);
         settle(100).await;
         self.save();
         self.reading_state.save(None).await.unwrap();
@@ -729,24 +782,24 @@ Worked example 1:
         self.wait_notebook().await;
         settle(500).await;
         checks["notebook_wrapped_paragraph_restores_visible_passage"] =
-            json!((self.notebook.scroll.vadjustment().value() - 440.0).abs() < 30.0);
+            json!((self.notebook.scroll().vadjustment().value() - 440.0).abs() < 30.0);
 
         for (name, paragraph) in [
             ("rtl", "דוגמה ארוכה של פסקה במחברת עם מחשבות והערות "),
             ("indented", "    A paragraph with spaces, café, and 👩‍🔬. "),
         ] {
             self.notebook
-                .editor
+                .editor()
                 .buffer()
                 .set_text(&paragraph.repeat(1000));
             settle(300).await;
-            self.notebook.scroll.vadjustment().set_value(440.0);
+            self.notebook.scroll().vadjustment().set_value(440.0);
             settle(100).await;
             let top = self.notebook.top();
             let y = self
                 .notebook
-                .editor
-                .iter_location(&self.notebook.editor.buffer().iter_at_offset(top))
+                .editor()
+                .iter_location(&self.notebook.editor().buffer().iter_at_offset(top))
                 .y();
             checks[format!("notebook_{name}_wrapped_anchor_is_visible")] =
                 json!(top > 0 && (y - 440).abs() < 30);
@@ -756,24 +809,24 @@ Worked example 1:
             "דוגמה ארוכה במחברת ".repeat(1000),
             "\n".repeat(100)
         );
-        let buffer = self.notebook.editor.buffer();
+        let buffer = self.notebook.editor().buffer();
         buffer.set_text(&short_end);
         settle(300).await;
         let mut end = buffer.start_iter();
         end.forward_to_line_end();
         end.backward_char();
-        let y = self.notebook.editor.iter_location(&end).y();
+        let y = self.notebook.editor().iter_location(&end).y();
         self.notebook
-            .scroll
+            .scroll()
             .vadjustment()
-            .set_value(f64::from(y + self.notebook.editor.top_margin()));
+            .set_value(f64::from(y + self.notebook.editor().top_margin()));
         settle(100).await;
         let top = self.notebook.top();
         checks["notebook_short_rtl_wrap_keeps_paragraph_end"] = json!(
             top > 0
                 && (self
                     .notebook
-                    .editor
+                    .editor()
                     .iter_location(&buffer.iter_at_offset(top))
                     .y()
                     - y)
@@ -785,13 +838,13 @@ Worked example 1:
 
         // Queue a real load, then express visibility intent before its UI reply.
         // This is deterministic even when the database worker is fast.
-        self.activate_notebook(None);
-        self.activate_notebook(Some(original.clone()));
+        self.change_notebook(None);
         self.toggle_notebook();
         self.toggle_notebook();
         self.wait_notebook().await;
         checks["notebook_hide_during_load_wins"] = json!(
-            !self.notebook.panel.is_visible() && !self.notebook.draft().as_deref().unwrap().visible
+            !self.notebook.panel().is_visible()
+                && !self.notebook.draft().as_deref().unwrap().visible
         );
         self.save();
         self.reading_state.save(None).await.unwrap();
@@ -803,11 +856,24 @@ Worked example 1:
                 .unwrap()
                 .visible
         );
-        if !self.notebook.panel.is_visible() {
+        // One that is opened before it is there gets the size it was left with.
+        self.notebook.resize_fixture(500);
+        self.save();
+        self.reading_state.save(None).await.unwrap();
+        self.change_notebook(None);
+        self.toggle_notebook();
+        self.wait_notebook().await;
+        settle(400).await;
+        let split = self.notebook.split();
+        checks["notebook_opened_during_load_has_its_size"] =
+            json!(split.width() - split.position() == 500);
+        self.notebook.resize_fixture(Notebook::DEFAULT_WIDTH);
+        self.toggle_notebook();
+        if !self.notebook.panel().is_visible() {
             self.toggle_notebook();
         }
         // Input arriving before deferred restoration must win over saved context.
-        let buffer = self.notebook.editor.buffer();
+        let buffer = self.notebook.editor().buffer();
         buffer.place_cursor(&buffer.end_iter());
         buffer.insert_at_cursor("New input wins.");
         let cursor = buffer.cursor_position();
@@ -825,15 +891,39 @@ Worked example 1:
                 .unwrap()
                 .clone(),
         );
+        // GTK aborts if it looks for a place in one notebook while it still has
+        // lines of the one before.
+        let kept = self.notebook.draft().as_deref().cloned().unwrap();
+        for round in 0..30 {
+            let buffer = self.notebook.editor().buffer();
+            buffer.set_text(&"one\nline\n".repeat(40));
+            self.notebook.lines_on_screen();
+            settle(20 + round % 5 * 7).await;
+            let bottom = self.notebook.scroll().vadjustment().upper();
+            let place = [440.0, bottom, 0.0, 77.0][round as usize % 4];
+            self.notebook.scroll().vadjustment().set_value(place);
+            settle(30).await;
+            self.notebook.lines_on_screen();
+            self.notebook.show_other(Notebook {
+                text: "one\nline\n".into(),
+                ..Notebook::default()
+            });
+            self.notebook.lines_on_screen();
+        }
+        self.notebook.show_other(kept);
+        checks["notebook_replaced_on_screen"] = json!(true);
+        if !self.notebook.panel().is_visible() {
+            self.toggle_notebook();
+        }
         // Leave a small, known durable notebook for restart checks and ordinary
         // regression flows, rather than making every later layout use long text.
         self.notebook
-            .editor
+            .editor()
             .buffer()
             .set_text("Restarted notebook → café 👩‍🔬\nWorked example 1.\n");
-        self.notebook.editor.buffer().select_range(
-            &self.notebook.editor.buffer().iter_at_offset(12),
-            &self.notebook.editor.buffer().iter_at_offset(3),
+        self.notebook.editor().buffer().select_range(
+            &self.notebook.editor().buffer().iter_at_offset(12),
+            &self.notebook.editor().buffer().iter_at_offset(3),
         );
         self.save();
         self.reading_state.save(None).await.unwrap();
@@ -845,7 +935,7 @@ Worked example 1:
                     && d.selection == 3
                     && d.passages.len() == 2
             }));
-        if self.notebook.panel.is_visible() {
+        if self.notebook.panel().is_visible() {
             self.toggle_notebook();
         }
         self.change_settings(|settings| *settings = original.settings.clone());

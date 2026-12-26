@@ -2,6 +2,94 @@
 
 Updated 25 December 2026 · Readero 0.1.1 personal preview
 
+## Notebook pane review · 25 December 2026
+
+This review covers the pane in which the reader writes: the text, the saved
+passages, and what connects the two. The editing rules had been reviewed on
+9 December, the pane around them never. It was 2,600 lines of methods on the shell
+with 47 loose fields, so any part of the window could change any of it.
+
+- `shell/notebook.rs` is a closed module now. It knows nothing about documents. It
+  tells the shell what the reader wants of one, and is told what can be saved from
+  it. Under it are the text (`text.rs`), the marks beside connected notes
+  (`connections.rs`), the list of passages (`list.rs`) and the place in the window
+  (`layout.rs`). Its fixed parts are declared in `window.ui`.
+- `shell/passages.rs` is the conversation with the document: which words are
+  selected, and where saved ones are. At most one question is open. Four counters
+  kept by hand did this before. Two of them always changed together, so the message
+  that a selection had changed could never appear.
+- `notebook/session.rs` in the core library decides which input belongs together: a
+  key typed over a selection, a composition, a paste that arrives late. These rules
+  were six flags in signal handlers. They could not be tested without a window.
+- What the reader has begun with a passage, connecting or relinking, is one value.
+  Two flags allowed both at once.
+
+Each defect below was reproduced with real input before it was fixed:
+
+- **A confirmed deletion did nothing** if the Markdown file was read again while the
+  question was open. The same went for connecting a passage from the chooser.
+- **Opening the sidebar once made the notebook narrower for good,** 265 instead of 340
+  pixels. GTK moves the handle of a split by itself, and each move was taken for a
+  wish of the reader. Now only what moves the handle once it has come to rest is.
+- **The line being written disappeared** when the caret entered connected notes near
+  the bottom: a second list of passages took its place. The passages of the section
+  are the first ones of the one list now, and nothing moves.
+- **The application could abort when another notebook took the place of one on
+  screen.** GTK 4.22 keeps the layout of some lines of the text before, and ends the
+  program when it meets them again. This was found by a crash in the native checks,
+  and shown to have been possible before with 20 lines of Python. Changing the margin
+  makes GTK forget those lines.
+- The left margin of the notes did not scroll and had no menu.
+- Scrolling, or moving the caret, said "Unsaved changes" and then "Saved". Only what
+  the reader writes does so now. The place is saved in silence.
+- Following a passage with the keyboard, or deleting one, lost the focus, for the list
+  was built anew each time. A passage keeps its row now, and rows have names for
+  assistive technology.
+- Saving a passage again said that it had been saved.
+- A passage that is known to need relinking said so only in its details.
+- A pending connection or relink could be ended only by Escape, and only a passing
+  notice said so.
+- The last paragraph showed none of its connections if they were on its second line or
+  below.
+- Text that assistive technology inserts was taken for typing, and could join a
+  connected section.
+- In a narrow window, one line of the notes was visible below six rows of controls.
+  The passages are beside the notes there. The window cannot be made so low any more
+  that a part of the pane lies outside it, and the arrangement follows the size of
+  the system's text.
+- A notebook that the reader had made wider than half of the window was cut back to
+  half of it whenever it was shown again. It may take all but 320 pixels beside the
+  document now, or all but 200 below it. The document could not be made narrower than
+  437 pixels, and with a large font the pane was pushed out of the window: that was
+  how wide Home had to be, which was out of sight in the same stack.
+- Notes that were cut and pasted, also into the notebook of another document, kept the
+  line of a connection that they did not have.
+
+A name is changed as a whole now, when the details of a passage are closed, and is one
+step of Undo. The history no longer has to join single letters. Saved data is
+unchanged.
+
+The 23 native flows, with 4,160 checks, ran in an isolated Ubuntu 26.04 container as
+described below. The flow for commands now also writes in the notebook with real keys,
+among them dead keys, which had been checked only outside the application until now.
+There are 127 Rust tests, with strict Clippy, and the installer tests. The
+accessibility script passes, and a real Orca with a silent voice read the rows of the
+list, the details of a passage and what is pending; nobody has listened to it. Typing
+and saving take as long as before, with 1 MB of notes and with 1,000 connections.
+
+The changes were broken again on purpose in some three dozen ways, one at a time.
+Eight were not noticed at first. Six checks were sharpened until they were, and in
+the other two cases the code turned out to be unnecessary and is gone.
+
+The design was discussed with a second model before the work began. The independent
+review took five passes, most of them with its own native probes. Among its points were
+two crashes in the first step, a name that was lost when a deletion was cancelled, and
+buttons outside a low window. One point was declined: assistive technology that moves
+the handle within 45 ms of the notebook being opened is overruled, because GTK is still
+placing it then. Nothing blocks at the end.
+
+Not tried: Wayland, touch and a real touchpad.
+
 ## Shell review · 25 December 2026
 
 This review covers the window around the document: commands and their keys,

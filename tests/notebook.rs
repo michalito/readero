@@ -510,3 +510,40 @@ fn locate_respects_a_retained_duplicate_draft_and_discards_only_an_empty_one() {
     assert!(!f.state.status().pending);
     assert_eq!(f.saved(), draft());
 }
+
+#[test]
+fn sections_are_found_by_the_text_in_them() {
+    let mut notebook = draft();
+    for (start, end) in [(0, 4), (6, 9), (9, 12)] {
+        notebook.connect(start, end, "example-1").unwrap();
+    }
+    let starts = |start, end| -> Vec<i32> {
+        let found = notebook.sections_between(start, end);
+        found.iter().map(|section| section.start).collect()
+    };
+    let none: [i32; 0] = [];
+    assert_eq!(starts(0, 30), [0, 6, 9]);
+    assert_eq!(starts(3, 7), [0, 6]);
+    assert_eq!(starts(4, 6), none, "between two sections");
+    assert_eq!(starts(8, 9), [6], "one ends where the next begins");
+    assert_eq!(starts(12, 30), none);
+    assert_eq!(starts(5, 5), none);
+    assert_eq!(starts(2, 2), none, "no text of the section around it");
+    assert_eq!(starts(3, 2), none);
+    assert!(notebook.section_at(i32::MAX).is_none());
+    let at = |offset| notebook.section_at(offset).map(|section| section.start);
+    assert_eq!(
+        [0, 3, 4, 5, 6, 8, 9, 11, 12].map(at),
+        [
+            Some(0),
+            Some(0),
+            None,
+            None,
+            Some(6),
+            Some(6),
+            Some(9),
+            Some(9),
+            None
+        ]
+    );
+}

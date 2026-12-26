@@ -340,7 +340,7 @@ impl Shell {
         }
         self.match_places.take();
         self.sidebar.stop_waiting();
-        self.cancel_passage_navigation();
+        self.let_go_of_words();
         true
     }
 
@@ -415,6 +415,7 @@ impl Shell {
             .borrow()
             .as_ref()
             .is_some_and(|r| r.path == record.path);
+        self.notebook.settle();
         self.save();
         if !candidate.request.reload {
             self.drop_focus();
@@ -427,8 +428,8 @@ impl Shell {
             self.dispose_surface();
         }
         let generation = self.advance_document();
-        self.current.replace(Some(record));
-        self.activate_notebook(self.current.borrow().clone());
+        let left = self.current.replace(Some(record));
+        self.change_notebook(left);
         if !candidate.request.reload {
             self.history.replace(candidate.request.history);
             self.focus.set(false);
@@ -552,7 +553,7 @@ impl Shell {
         self.window.set_title(Some(&format!("{title} — Readero")));
         self.update_controls();
         self.show_notebook();
-        self.notebook_location();
+        self.show_source();
         self.load_bookmarks();
         self.sidebar.search_again();
         self.watch_markdown();
@@ -606,7 +607,7 @@ impl Shell {
                 }
             }
             Event::Location { locator, label } => self.position(locator, &label),
-            Event::Moved => self.cancel_passage_navigation(),
+            Event::Moved => self.let_go_of_words(),
             Event::Zoomed { scale } => {
                 if let Some(record) = self.current.borrow_mut().as_mut() {
                     record.settings.pdf_sizing = "custom".into();
@@ -631,8 +632,8 @@ impl Shell {
             Event::External { href } => self.external(&href),
             Event::Related { href } => self.related(&href),
             Event::Failed { message } | Event::Notice { message } => self.toast(&message),
-            Event::Selection { available } => self.source_selection(available),
-            Event::Capture => self.save_selected_passage(),
+            Event::Selection { available } => self.selection_changed(available),
+            Event::Capture => self.save_selection(),
             // Taken above.
             Event::Contents(_) | Event::Matches(_) => {}
             Event::Escape => self.step_out(),

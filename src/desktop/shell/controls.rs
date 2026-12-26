@@ -127,7 +127,7 @@ impl Shell {
         if settings == before {
             return;
         }
-        self.cancel_passage_navigation();
+        self.let_go_of_words();
         if let Some(record) = self.current.borrow_mut().as_mut() {
             record.settings = settings.clone();
         }
@@ -206,6 +206,55 @@ impl Shell {
         if focus {
             self.save();
         }
+    }
+
+    pub(super) fn toggle_notebook(self: &Rc<Self>) {
+        if !self.can_interact() || self.current.borrow().is_none() {
+            return;
+        }
+        let open = !self.notebook.is_open();
+        if self.focus.get() {
+            self.toggle_focus();
+        }
+        self.notebook.set_wanted(open);
+        self.show_notebook();
+        if open {
+            self.notebook.grab_focus();
+        } else {
+            self.save();
+        }
+    }
+
+    /// Shows the notebook if the reader wants to see it, except in Focus.
+    pub(super) fn show_notebook(&self) {
+        let open =
+            self.current.borrow().is_some() && !self.focus.get() && self.notebook.is_wanted();
+        if !open && self.notebook.has_focus() {
+            // While it is still there, as for the sidebar.
+            self.button("notebook_button").grab_focus();
+        }
+        self.notebook.set_open(open);
+    }
+
+    /// The current document was changed from this one. A new version of the same
+    /// document keeps its notebook, with what is being written in it.
+    pub(super) fn change_notebook(&self, left: Option<DocumentRecord>) {
+        let same = left
+            .zip(self.current.borrow().as_ref())
+            .is_some_and(|(mut left, current)| {
+                // It may have been moved, or got its identity, since it was opened.
+                self.reading_state.reconcile(&mut left);
+                left.id == current.id || left.path == current.path
+            });
+        if same {
+            self.notebook.source_changed();
+        } else {
+            self.close_passage_dialog();
+            self.notebook.clear();
+            self.show_notebook();
+            self.load_notebook();
+        }
+        self.forget_words();
     }
 
     fn focus_document(&self) {

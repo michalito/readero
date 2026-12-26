@@ -268,14 +268,273 @@
                         <property name="shrink-start-child">false</property>
                         <property name="shrink-end-child">false</property>
                         <property name="start-child">
+                          <!-- Home, out of sight, is not to say how wide a
+                               document has to be. -->
                           <object class="GtkStack" id="content">
+                            <property name="hhomogeneous">false</property>
+                            <property name="vhomogeneous">false</property>
                             <property name="hexpand">true</property>
                             <property name="vexpand">true</property>
                             <property name="transition-type">none</property>
                           </object>
                         </property>
+                        <property name="end-child">
+                          <object class="GtkBox" id="notebook">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">8</property>
+                            <property name="visible">false</property>
+                            <style>
+                              <class name="notebook"/>
+                            </style>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="spacing">8</property>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="label">Notebook</property>
+                                    <property name="ellipsize">end</property>
+                                    <style>
+                                      <class name="heading"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="notebook_status">
+                                    <property name="xalign">0</property>
+                                    <property name="hexpand">true</property>
+                                    <property name="ellipsize">end</property>
+                                    <style>
+                                      <class name="caption"/>
+                                      <class name="dim-label"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="notebook_connect">
+                                    <property name="can-shrink">true</property>
+                                    <property name="label">Connect…</property>
+                                    <property name="tooltip-text">Connect selected notes to a saved passage</property>
+                                    <property name="focus-on-click">false</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="notebook_close">
+                                    <property name="icon-name">window-close-symbolic</property>
+                                    <property name="tooltip-text">Hide notebook</property>
+                                    <style>
+                                      <class name="flat"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox" id="notebook_trouble">
+                                <property name="visible">false</property>
+                                <property name="spacing">8</property>
+                                <style>
+                                  <class name="notebook-strip"/>
+                                  <class name="trouble"/>
+                                </style>
+                                <child>
+                                  <object class="GtkLabel" id="notebook_trouble_message">
+                                    <property name="ellipsize">end</property>
+                                    <property name="lines">3</property>
+                                    <property name="xalign">0</property>
+                                    <property name="hexpand">true</property>
+                                    <property name="wrap">true</property>
+                                    <property name="wrap-mode">word-char</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="notebook_retry">
+                                    <property name="can-shrink">true</property>
+                                    <property name="label">Retry</property>
+                                    <property name="valign">center</property>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox" id="notebook_task">
+                                <property name="orientation">vertical</property>
+                                <property name="visible">false</property>
+                                <property name="spacing">8</property>
+                                <style>
+                                  <class name="notebook-strip"/>
+                                </style>
+                                <child>
+                                  <object class="GtkLabel" id="notebook_task_message">
+                                    <property name="ellipsize">end</property>
+                                    <property name="lines">3</property>
+                                    <property name="xalign">0</property>
+                                    <property name="hexpand">true</property>
+                                    <property name="wrap">true</property>
+                                    <property name="wrap-mode">word-char</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkBox">
+                                    <property name="halign">end</property>
+                                    <property name="valign">center</property>
+                                    <property name="spacing">8</property>
+                                    <child>
+                                      <object class="GtkButton" id="notebook_task_cancel">
+                                        <property name="can-shrink">true</property>
+                                        <property name="label">Cancel</property>
+                                        <property name="focus-on-click">false</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkButton" id="notebook_task_finish">
+                                        <property name="can-shrink">true</property>
+                                        <property name="focus-on-click">false</property>
+                                        <style>
+                                          <class name="suggested-action"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox" id="notebook_body">
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">8</property>
+                                <child>
+                                  <object class="GtkScrolledWindow" id="notebook_text">
+                                    <property name="hexpand">true</property>
+                                    <property name="vexpand">true</property>
+                                    <property name="hscrollbar-policy">never</property>
+                                    <property name="min-content-height">60</property>
+                                    <style>
+                                      <class name="card"/>
+                                    </style>
+                                    <property name="child">
+                                      <object class="GtkTextView" id="notebook_editor">
+                                        <property name="editable">false</property>
+                                        <property name="accepts-tab">false</property>
+                                        <property name="wrap-mode">word-char</property>
+                                        <property name="top-margin">12</property>
+                                        <property name="bottom-margin">12</property>
+                                        <property name="right-margin">12</property>
+                                        <accessibility>
+                                          <property name="label">Document notebook, plain text</property>
+                                        </accessibility>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkBox">
+                                    <property name="orientation">vertical</property>
+                                    <property name="spacing">6</property>
+                                    <property name="width-request">230</property>
+                                    <child>
+                                      <object class="GtkBox">
+                                        <property name="halign">start</property>
+                                        <style>
+                                          <class name="linked"/>
+                                        </style>
+                                        <child>
+                                          <object class="GtkButton" id="notebook_save_words">
+                                            <property name="can-shrink">true</property>
+                                            <property name="label">Save selected passage</property>
+                                            <property name="focus-on-click">false</property>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkMenuButton" id="notebook_save_other">
+                                            <property name="icon-name">pan-down-symbolic</property>
+                                            <property name="tooltip-text">Other source actions</property>
+                                            <accessibility>
+                                              <property name="label">Other source actions</property>
+                                            </accessibility>
+                                            <property name="popover">
+                                              <object class="GtkPopover">
+                                                <property name="child">
+                                                  <object class="GtkBox">
+                                                    <property name="orientation">vertical</property>
+                                                    <property name="spacing">6</property>
+                                                    <child>
+                                                      <object class="GtkButton" id="notebook_save_location">
+                                                        <property name="label">Save current location</property>
+                                                        <property name="tooltip-text">Save a location without capturing selected text</property>
+                                                      </object>
+                                                    </child>
+                                                    <child>
+                                                      <object class="GtkLabel" id="notebook_location">
+                                                        <property name="wrap">true</property>
+                                                        <property name="max-width-chars">30</property>
+                                                        <style>
+                                                          <class name="caption"/>
+                                                          <class name="dim-label"/>
+                                                        </style>
+                                                      </object>
+                                                    </child>
+                                                  </object>
+                                                </property>
+                                              </object>
+                                            </property>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="passages_title">
+                                        <property name="ellipsize">end</property>
+                                        <property name="lines">3</property>
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">true</property>
+                                        <property name="wrap-mode">word-char</property>
+                                        <style>
+                                          <class name="caption"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkScrolledWindow" id="passages_scroll">
+                                        <property name="hscrollbar-policy">never</property>
+                                        <property name="propagate-natural-height">true</property>
+                                        <property name="max-content-height">190</property>
+                                        <property name="child">
+                                          <object class="GtkListBox" id="passages">
+                                            <style>
+                                              <class name="navigation-list"/>
+                                            </style>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                          </object>
+                        </property>
                       </object>
                     </property>
+                    <!-- The notebook goes below the document where the window is narrow, with
+                         its passages beside the notes unless there is no room for that either. -->
+                    <child>
+                      <object class="AdwBreakpoint">
+                        <condition>max-width: 899sp</condition>
+                        <setter object="reading_split" property="orientation">vertical</setter>
+                        <setter object="notebook_body" property="orientation">horizontal</setter>
+                        <setter object="notebook_task" property="orientation">horizontal</setter>
+                        <setter object="passages_scroll" property="max-content-height">-1</setter>
+                        <setter object="passages_scroll" property="vexpand">true</setter>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwBreakpoint">
+                        <condition>max-width: 559sp</condition>
+                        <setter object="reading_split" property="orientation">vertical</setter>
+                        <setter object="notebook_task" property="orientation">horizontal</setter>
+                        <setter object="passages_scroll" property="max-content-height">90</setter>
+                      </object>
+                    </child>
                   </object>
                 </child>
               </object>

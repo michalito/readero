@@ -1,4 +1,4 @@
-//! Saving the place and the appearance while reading goes on.
+//! Saving the place, the appearance and the notebook while reading goes on.
 use super::*;
 
 impl Shell {
@@ -20,7 +20,7 @@ impl Shell {
             }
         };
         self.label("position_label").set_text(label);
-        self.notebook_location();
+        self.show_source();
         if changed {
             self.sidebar.stop_waiting();
             self.schedule_save();
@@ -57,7 +57,7 @@ impl Shell {
             timer.remove();
         }
         self.dirty_since.set(None);
-        self.queue_notebook();
+        self.save_notebook();
         let pending = self.reading_state.save(self.record_for_save());
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -68,8 +68,32 @@ impl Shell {
         });
     }
 
+    pub(super) fn save_notebook(self: &Rc<Self>) {
+        let Some(record) = self.current.borrow().clone() else {
+            return;
+        };
+        let Some(notebook) = self.notebook.take_unsaved() else {
+            return;
+        };
+        let pending = self.reading_state.save_notebook(record, notebook);
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let _ = pending.await;
+            if let Some(s) = weak.upgrade() {
+                s.notebook.saved();
+                s.refresh_storage();
+            }
+        });
+    }
+
+    pub(super) fn load_notebook(&self) {
+        if let Some(record) = self.current.borrow().clone() {
+            self.notebook.load(self.reading_state.notebook(record));
+        }
+    }
+
     pub(super) fn refresh_storage(self: &Rc<Self>) {
-        self.notebook_status();
+        self.notebook.show_storage(&self.reading_state.status());
         let changed = self
             .current
             .borrow_mut()

@@ -249,11 +249,12 @@ impl Shell {
             return;
         }
         self.discard_candidate(false);
+        self.notebook.settle();
         self.save();
         self.drop_focus();
         self.dispose_surface();
-        self.current.replace(None);
-        self.activate_notebook(None);
+        let left = self.current.take();
+        self.change_notebook(left);
         // Back would lead to an old place in a document, instead of the last.
         self.history.take();
         self.focus.set(false);

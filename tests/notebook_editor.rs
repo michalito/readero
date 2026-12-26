@@ -629,26 +629,21 @@ fn anything_but_typing_ends_the_replacement_and_the_typing_step() {
 }
 
 #[test]
-fn renaming_a_passage_is_one_step_until_another_action() {
+fn every_renaming_of_a_passage_is_a_step() {
     let mut e = editor();
-    for label in ["S", "Sa", "Sav", "Saved"] {
-        e.rename("source", label).unwrap();
-    }
+    e.rename("source", "Saved").unwrap();
     e.rename("source", "Saved").unwrap();
     assert!(e.rename("missing", "Name").is_err());
     assert!(e.rename("source", "bad\0name").is_err());
-    assert_eq!(e.notebook().passages[0].label, "Saved");
+    e.rename("source", "Saved again").unwrap();
     assert!(e.undo().unwrap().metadata);
+    assert_eq!(e.notebook().passages[0].label, "Saved");
+    e.undo().unwrap();
     assert_eq!(e.notebook().passages[0].label, "source");
     assert!(!e.can_undo());
     e.redo().unwrap();
-    e.rename("source", "Saved again").unwrap();
-    e.seal();
-    e.rename("source", "Saved once more").unwrap();
-    e.undo().unwrap();
+    e.redo().unwrap();
     assert_eq!(e.notebook().passages[0].label, "Saved again");
-    e.undo().unwrap();
-    assert_eq!(e.notebook().passages[0].label, "Saved");
 }
 
 #[test]

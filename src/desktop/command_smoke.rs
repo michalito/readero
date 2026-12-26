@@ -8,7 +8,7 @@ impl Shell {
         settle(250).await;
     }
 
-    async fn input(&self, arguments: &[&str]) {
+    pub(super) async fn input(&self, arguments: &[&str]) {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/native-input.py");
         let arguments: Vec<_> = [&["python3", script], arguments]
             .concat()
@@ -35,7 +35,7 @@ impl Shell {
             .clone()
     }
 
-    fn has_focus(&self, widget: &impl IsA<gtk::Widget>) -> bool {
+    pub(super) fn has_focus(&self, widget: &impl IsA<gtk::Widget>) -> bool {
         gtk::prelude::RootExt::focus(&self.window)
             .is_some_and(|focus| focus == *widget.as_ref() || focus.is_ancestor(widget))
     }
@@ -67,6 +67,7 @@ impl Shell {
         add(self.check_search().await);
         add(self.check_menus(directory).await);
         add(self.check_appearance().await);
+        add(self.check_notebook_by_hand().await);
         add(self.check_leaving(directory).await);
         add(self.check_locked_storage(directory).await);
         add(self.check_drops(directory).await);
@@ -112,10 +113,10 @@ impl Shell {
         self.press(&["--group", group, "Control+Shift+n"]).await;
         check(
             "ctrl_shift_n_opens_the_notebook",
-            notebook.panel.is_visible() && self.has_focus(&notebook.editor),
+            notebook.panel().is_visible() && self.has_focus(notebook.editor()),
         );
         let text = || {
-            let buffer = notebook.editor.buffer();
+            let buffer = notebook.editor().buffer();
             buffer.text(&buffer.start_iter(), &buffer.end_iter(), true)
         };
         let before = text();
@@ -125,11 +126,11 @@ impl Shell {
         check("ctrl_z_undoes", typed != before && text() == before);
         self.press(&["--group", group, "Control+Shift+z"]).await;
         check("ctrl_shift_z_redoes", text() == typed);
-        self.notebook_undo(false);
+        self.notebook.step(false);
         self.press(&["--group", group, "Control+Shift+n"]).await;
         check(
             "ctrl_shift_n_closes_the_notebook",
-            !notebook.panel.is_visible(),
+            !notebook.panel().is_visible(),
         );
         self.press(&["--group", group, "F9"]).await;
         let focused = self.focus.get() && !self.object::<gtk::Widget>("header").is_visible();
@@ -220,21 +221,20 @@ impl Shell {
 
         // A connection that waits for its notes is given up first.
         self.run("notebook");
-        self.attach_passage();
+        self.save_location_fixture();
         let passage = self.notebook.draft().as_deref().and_then(|notebook| {
             let passage = notebook.passages.last()?;
             Some(passage.id.clone())
         });
         let passage = passage.expect("saved location");
-        self.begin_passage_connection(&passage);
+        self.notebook.connect_to(&passage);
         self.press(&["Control+f", "r", "e", "a"]).await;
-        let waiting = self.notebook.passage_mode_probe(&passage).0;
+        let waiting = self.notebook.is_connecting();
         self.press(&["Escape"]).await;
-        checks["escape_gives_up_a_connection_first"] = json!(
-            waiting && !self.notebook.passage_mode_probe(&passage).0 && self.sidebar.is_searching()
-        );
+        checks["escape_gives_up_a_connection_first"] =
+            json!(waiting && !self.notebook.is_connecting() && self.sidebar.is_searching());
         self.press(&["Escape"]).await;
-        self.delete_saved_passage(&passage);
+        self.notebook.delete_passage(&passage);
         self.run("notebook");
         checks
     }
@@ -362,8 +362,8 @@ impl Shell {
         // Whatever had the focus: a button of the header, or notes.
         let mut taken = true;
         for path in [original.clone(), path, original] {
-            if self.notebook.panel.is_visible() {
-                self.notebook.editor.grab_focus();
+            if self.notebook.panel().is_visible() {
+                self.notebook.editor().grab_focus();
             } else {
                 self.button("open_button").grab_focus();
             }
@@ -374,7 +374,7 @@ impl Shell {
             self.toggle_notebook();
             settle(300).await;
         }
-        if self.notebook.panel.is_visible() {
+        if self.notebook.panel().is_visible() {
             self.toggle_notebook();
         }
         self.focus_reader();
@@ -511,7 +511,7 @@ impl Shell {
             .await;
         settle(600).await;
         checks["match_keys_step_both_ways"] = json!(self.sidebar.current() == Some(1));
-        checks["stepping_leaves_the_focus_alone"] = json!(self.has_focus(&self.notebook.editor));
+        checks["stepping_leaves_the_focus_alone"] = json!(self.has_focus(self.notebook.editor()));
         self.run("previous-match");
         self.run("previous-match");
         settle(400).await;
@@ -772,12 +772,12 @@ impl Shell {
             let dropped = directory.join(format!("dropped-on-{target}.md"));
             std::fs::write(&dropped, "# Dropped\n\nA document that was dropped.").expect("file");
             let notebook = target == "notebook";
-            if notebook != self.notebook.panel.is_visible() {
+            if notebook != self.notebook.panel().is_visible() {
                 self.toggle_notebook();
                 settle(400).await;
             }
             let widget: gtk::Widget = if notebook {
-                self.notebook.editor.clone().upcast()
+                self.notebook.editor().clone().upcast()
             } else {
                 self.content().upcast()
             };

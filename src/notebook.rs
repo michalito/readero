@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 
 mod editor;
 mod history;
+mod session;
 pub use editor::{Editor, Replay};
 pub use history::Edit;
+pub use session::{Caret, Session};
 
 /// GTK text offsets count Unicode characters, not UTF-8 bytes or UTF-16 units.
 fn chars(text: &str) -> i32 {
@@ -193,11 +195,22 @@ impl Notebook {
         self.sections.retain(|s| !s.passages.is_empty());
     }
 
+    pub fn passage(&self, id: &str) -> Option<&SavedPassage> {
+        self.passages.iter().find(|saved| saved.id == id)
+    }
+
     pub fn section_at(&self, offset: i32) -> Option<&Section> {
-        let index = self.sections.partition_point(|s| s.start <= offset);
-        index
-            .checked_sub(1)
-            .and_then(|i| self.sections.get(i))
-            .filter(|s| offset < s.end)
+        self.sections_between(offset, offset.saturating_add(1))
+            .first()
+    }
+
+    /// The sections with any text in `start..end`.
+    pub fn sections_between(&self, start: i32, end: i32) -> &[Section] {
+        if start >= end {
+            return &[];
+        }
+        let first = self.sections.partition_point(|s| s.end <= start);
+        let last = self.sections.partition_point(|s| s.start < end);
+        &self.sections[first..last]
     }
 }

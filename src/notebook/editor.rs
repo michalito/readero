@@ -44,7 +44,7 @@ impl Editor {
 
     /// Record the caret and selection bound. Edits leave the caret where the
     /// native buffer does, so any other position means the reader moved it,
-    /// which ends the current typing group, rename, or retyped section.
+    /// which ends the current typing group or retyped section.
     pub fn set_selection(&mut self, cursor: i32, selection: i32) {
         let moved = (
             cursor.clamp(0, self.length),
@@ -120,7 +120,7 @@ impl Editor {
         self.history.seal();
     }
 
-    /// End the current typing or rename group without changing anything, for
+    /// End the current typing group without changing anything, for
     /// interruptions the editor cannot see, such as a caret moved away and back.
     pub fn seal(&mut self) {
         self.history.seal();
