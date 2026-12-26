@@ -71,8 +71,8 @@ Highlights, OCR, cloud sync, DRM, fixed-layout EPUB guarantees, PDF forms, and s
 
 Use the pencil button or `Ctrl+Shift+N` to open your document's notebook. It is a
 plain-text editor with shared text-and-connection undo/redo, native selection and clipboard support. Drag the
-divider to resize it; narrow windows place it below the reader. Focus temporarily
-hides it. Reading navigation and Markdown source reloads preserve the live draft.
+divider to resize it; narrow windows place it below the reader, with the saved
+passages beside your notes. Focus temporarily hides it. Reading navigation and Markdown source reloads preserve the live draft.
 Cursor, selection, scroll position and visibility return when you reopen it.
 
 Select text in the document, then choose **Save selected passage** from its
@@ -84,15 +84,19 @@ requires upright PDF pages for new selections, so a rotated PDF offers **Rotate
 upright to select**. Existing passages can be opened and marked at every rotation.
 
 Select a sentence or several paragraphs in your notebook and choose **Connect…**
-to pick a saved passage. Alternatively, use a passage's **Connect this passage to
-notes** button, select your explanation, and press **Connect notes**. With only a
-caret, Connect selects the current paragraph. Escape cancels a pending connection.
+to pick a saved passage. Alternatively, open the details of a passage with the
+button on its row, choose **Connect to notes**, select your explanation, and press
+**Connect**. With only a caret, Connect selects the current paragraph. A strip at the
+top of the notebook says what is pending. **Cancel**, Escape, or hiding the notebook
+ends it.
 
 Connected notes are underlined. Click their adjacent source arrow or Ctrl+click
 linked text to open the passage; ordinary clicks still edit your notes. One
 section can have several sources, and one passage can support several sections.
 Multiple sources open a chooser. Back returns to the prior reading position.
-The information button shows the full saved quotation; its name is editable.
+While the caret is in a section, its passages come first in the list, each with a
+button to remove the connection. Choosing a row opens the passage. Its details show
+the full quotation and its name, which you can change; Escape gives a change up.
 
 Connections follow text edits. Replacing a complete section keeps its sources;
 deleting it removes its connections while preserving the saved passages. Undo
@@ -101,11 +105,11 @@ notes and passage. Deleting a connected passage asks before disconnecting it.
 If source words can no longer be identified confidently, Readero preserves the
 quotation and offers an explicit last-known location or a previewed **Relink**.
 
-Text and references save automatically, with a 750 ms pause and a two-second
+Text and passages save automatically, with a 750 ms pause and a two-second
 maximum while editing. Leaving a document or closing flushes changes. Storage
 failures show Retry and keep drafts in memory, including across document switches.
 If Close reports an error, choose **Keep open** to preserve unsaved work. **Close
-anyway** can lose it. An unreadable notebook stays disabled until Retry succeeds;
+anyway** can lose it. An unreadable notebook is not shown until Retry succeeds;
 it is never silently replaced with an empty notebook.
 
 The database upgrades transactionally to schema v3, preserving existing reading
@@ -168,7 +172,8 @@ read from the rendered window.
 
 Add `--commands-only` to use the window as a reader does: with real keys under a
 Latin and a Greek layout, menus, clicks and a dropped file. It checks the shortcuts,
-the order in which Escape closes things, search, Home and failed openings. It sends
+the order in which Escape closes things, search, Home and failed openings, and it
+writes in the notebook: over a selection, with dead keys, after a paste. It sends
 input to a private display only, and needs `python3-xlib`, `setxkbmap` and Python GI
 with GTK 4.
 

@@ -3,6 +3,7 @@
 
 press [--group N] CHORD...   e.g. press --group 1 Control+Shift+n Escape
 click BUTTON X Y             in the window of Readero
+drag X Y X Y                 from one place in it to another, with the first button
 drop FILE X Y                drags a file there from another window
 """
 import ctypes
@@ -78,6 +79,17 @@ def click(button, x, y):
     connection.sync()
 
 
+def drag(from_x, from_y, to_x, to_y):
+    origin = application().get_geometry()
+    move(origin.x + from_x, origin.y + from_y)
+    xtest.fake_input(connection, X.ButtonPress, 1)
+    for step in range(1, 11):
+        move(origin.x + from_x + (to_x - from_x) * step // 10,
+             origin.y + from_y + (to_y - from_y) * step // 10)
+    xtest.fake_input(connection, X.ButtonRelease, 1)
+    connection.sync()
+
+
 def drop(path, x, y):
     import gi
     gi.require_version('Gdk', '4.0')
@@ -139,6 +151,8 @@ if command == 'press':
     press(arguments)
 elif command == 'click':
     click(*map(int, arguments))
+elif command == 'drag':
+    drag(*map(int, arguments))
 elif command == 'drop':
     drop(arguments[0], int(arguments[1]), int(arguments[2]))
 else:

@@ -66,124 +66,86 @@ impl DelayedClipboard {
 }
 
 impl Shell {
-    pub(super) async fn check_reference_controls(self: &Rc<Self>, id: &str) -> Value {
+    pub(super) fn save_location_fixture(self: &Rc<Self>) {
+        self.notebook_event(super::super::notebook::Event::SaveLocation);
+    }
+
+    pub(super) async fn check_passage_details(self: &Rc<Self>, id: &str) -> Value {
         let mut checks = json!({});
-        let buffer = self.notebook.editor.buffer();
-        let context = (
-            buffer.cursor_position(),
-            buffer.iter_at_mark(&buffer.selection_bound()).offset(),
-        );
-        let initial = self.notebook.draft().as_deref().unwrap().passages.clone();
-        let name = self.notebook.passage_name(id).unwrap();
-        name.grab_focus();
-        let delegate = name.delegate().unwrap().downcast::<gtk::Text>().unwrap();
-        delegate.insert_text(" native rename", &mut -1);
-        let renamed = self.notebook.draft().as_deref().unwrap().passages.clone();
-        checks["reference_delegate_edits_shared_model"] = json!(renamed != initial);
-        let keys = name.observe_controllers();
-        let keyboard = (0..keys.n_items())
-            .filter_map(|i| keys.item(i))
-            .find_map(|object| object.downcast::<gtk::EventControllerKey>().ok())
-            .unwrap();
-        keyboard.emit_by_name::<bool>(
-            "key-pressed",
-            &[&gdk::Key::z, &0u32, &gdk::ModifierType::CONTROL_MASK],
-        );
-        checks["reference_keyboard_undo_uses_shared_history"] =
-            json!(self.notebook.draft().as_deref().unwrap().passages == initial);
-        let rebuilt = self.notebook.passage_name(id).unwrap();
-        checks["reference_undo_preserves_editing_focus"] = json!(
-            gtk::prelude::RootExt::focus(&self.window)
-                .is_some_and(|focus| focus == rebuilt || focus.is_ancestor(&rebuilt))
-        );
-        let keys = rebuilt.observe_controllers();
-        let keyboard = (0..keys.n_items())
-            .filter_map(|i| keys.item(i))
-            .find_map(|object| object.downcast::<gtk::EventControllerKey>().ok())
-            .unwrap();
-        keyboard.emit_by_name::<bool>(
-            "key-pressed",
-            &[
-                &gdk::Key::Z,
-                &0u32,
-                &(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK),
-            ],
-        );
-        checks["reference_keyboard_redo_uses_shared_history"] =
-            json!(self.notebook.draft().as_deref().unwrap().passages == renamed);
-        // Activate the menu's actual action from the native GtkText delegate.
-        let current = self.notebook.passage_name(id).unwrap();
-        let menu = current.extra_menu().unwrap();
-        let action = menu
-            .item_attribute_value(0, "action", None)
-            .unwrap()
-            .get::<String>()
-            .unwrap();
-        let text = current.delegate().unwrap().downcast::<gtk::Text>().unwrap();
-        text.activate_action(&action, None).unwrap();
-        checks["reference_context_undo_uses_shared_history"] =
-            json!(self.notebook.draft().as_deref().unwrap().passages == initial);
-        let current = self.notebook.passage_name(id).unwrap();
-        let action = current
-            .extra_menu()
-            .unwrap()
-            .item_attribute_value(1, "action", None)
-            .unwrap()
-            .get::<String>()
-            .unwrap();
-        current
-            .delegate()
-            .unwrap()
-            .downcast::<gtk::Text>()
-            .unwrap()
-            .activate_action(&action, None)
-            .unwrap();
-        checks["reference_context_redo_uses_shared_history"] =
-            json!(self.notebook.draft().as_deref().unwrap().passages == renamed);
-        self.notebook_undo(false);
+        let name = || self.notebook.passage(id).expect("saved passage").label;
+        let initial = name();
+        let insert = |entry: &gtk::Entry, text: &str| {
+            entry.set_position(-1);
+            let delegate = entry.delegate().unwrap().downcast::<gtk::Text>().unwrap();
+            delegate.insert_text(text, &mut entry.position());
+        };
+        let entry = self.notebook.open_details(id);
+        checks["passage_details_offer_the_name"] = json!(entry.text() == initial);
+        insert(&entry, " and more");
+        checks["passage_name_is_not_changed_with_every_key"] = json!(name() == initial);
+        entry.emit_activate();
+        let renamed = format!("{initial} and more");
+        checks["passage_name_is_kept_on_enter"] = json!(name() == renamed);
+        let row = self.notebook.passage_row(id).expect("row of the passage");
+        checks["passage_row_says_the_new_name"] = json!(has_label(&row, &renamed));
         settle(150).await;
-        let current = self.notebook.passage_name(id).unwrap();
-        current.grab_focus();
-        let text = current.delegate().unwrap().downcast::<gtk::Text>().unwrap();
+        self.notebook.step(false);
+        checks["passage_name_is_undone_as_a_whole"] = json!(name() == initial);
+        self.notebook.step(true);
+        checks["passage_name_is_redone"] = json!(name() == renamed);
+        checks["passage_keeps_its_row"] =
+            json!(self.notebook.passage_row(id).as_ref() == Some(&row));
+        self.notebook.step(false);
+
+        let entry = self.notebook.open_details(id);
+        entry.set_text("  ");
+        entry.emit_activate();
+        checks["passage_name_cannot_be_blank"] = json!(name() == initial);
+        settle(150).await;
+
+        let entry = self.notebook.open_details(id);
+        insert(&entry, " before");
+        let row = self.notebook.passage_row(id).expect("row of the passage");
+        self.notebook
+            .fixture(|notebook| notebook.connect(0, 2, id))
+            .expect("a connection");
+        click_button(&row, "Delete saved passage");
+        settle(150).await;
+        let question = self.window.visible_dialog();
+        let question = question.and_downcast::<adw::AlertDialog>();
+        checks["passage_name_survives_a_deletion_that_is_cancelled"] = json!(
+            question.is_some_and(|question| click_button(&question, "Cancel"))
+                && name() == format!("{initial} before")
+        );
+        settle(300).await;
+        self.notebook.step(false);
+        self.notebook.step(false);
+
+        // What is being typed counts when the document is left.
+        let entry = self.notebook.open_details(id);
+        insert(&entry, " unfinished");
+        self.notebook.settle();
+        checks["unfinished_passage_name_is_kept"] =
+            json!(name() == format!("{initial} unfinished"));
+        self.notebook.step(false);
+        settle(150).await;
+
+        // The clipboard may answer when the details are closed.
+        let entry = self.notebook.open_details(id);
+        entry.grab_focus();
+        let text = entry.delegate().unwrap().downcast::<gtk::Text>().unwrap();
         let clipboard = text.clipboard();
         let (provider, release) = DelayedClipboard::install(&clipboard);
         settle(50).await;
-        // The native Ctrl+V action signal starts GTK's asynchronous paste.
         text.emit_by_name::<()>("paste-clipboard", &[]);
-        checks["reference_delayed_native_paste_started"] = json!(provider.started().await);
-        self.render_passages();
+        checks["passage_name_delayed_paste_started"] = json!(provider.started().await);
+        self.notebook.settle();
         release.send(()).await.unwrap();
         settle(100).await;
-        checks["retired_reference_paste_preserves_model_and_redo"] = json!(
-            self.notebook.draft().as_deref().unwrap().passages == initial
-                && self.notebook.can_redo()
-        );
-        let current = self.notebook.passage_name(id).unwrap();
-        let text = current.delegate().unwrap().downcast::<gtk::Text>().unwrap();
-        let (provider, release) = DelayedClipboard::install(&clipboard);
-        settle(50).await;
-        // The native Ctrl+V action signal starts GTK's asynchronous paste.
-        text.emit_by_name::<()>("paste-clipboard", &[]);
-        checks["reference_modal_paste_started"] = json!(provider.started().await);
-        let dialog = adw::AlertDialog::builder()
-            .heading("Clipboard guard fixture")
-            .build();
-        dialog.add_response("cancel", "Cancel");
-        dialog.present(Some(&self.window));
-        release.send(()).await.unwrap();
-        settle(100).await;
-        checks["reference_modal_paste_is_rejected"] = json!(
-            self.notebook.draft().as_deref().unwrap().passages == initial
-                && current.text() == initial.iter().find(|r| r.id == id).unwrap().label
-        );
-        dialog.close();
-        settle(150).await;
+        checks["late_paste_does_not_change_the_passage"] =
+            json!(name() == initial && self.notebook.can_step(true));
         clipboard.set_text("");
-        self.notebook.editor.grab_focus();
-        buffer.select_range(
-            &buffer.iter_at_offset(context.0),
-            &buffer.iter_at_offset(context.1),
-        );
+        self.notebook.grab_focus();
         checks
     }
 
@@ -193,7 +155,7 @@ impl Shell {
     ) -> Value {
         let mut checks = json!({});
         let record = self.current.borrow().clone().unwrap();
-        let buffer = self.notebook.editor.buffer();
+        let buffer = self.notebook.editor().buffer();
         let before = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         let (_provider, release) = self.begin_delayed_body_paste().await;
         let dialog = adw::AlertDialog::builder()
@@ -210,27 +172,26 @@ impl Shell {
         dialog.close();
         settle(150).await;
         for mode in ["keyboard", "menu", "primary"] {
-            if !self.notebook.panel.is_visible() {
+            if !self.notebook.panel().is_visible() {
                 self.toggle_notebook();
             }
             settle(100).await;
-            self.refresh_notebook_actions();
-            let old = self.notebook.editor.buffer();
+            let old = self.notebook.editor().buffer();
             let before = old.text(&old.start_iter(), &old.end_iter(), true);
             let clipboard = if mode == "primary" {
-                self.notebook.editor.primary_clipboard()
+                self.notebook.editor().primary_clipboard()
             } else {
-                self.notebook.editor.clipboard()
+                self.notebook.editor().clipboard()
             };
             let (provider, release) = DelayedClipboard::install(&clipboard);
             match mode {
                 "keyboard" => self
                     .notebook
-                    .editor
+                    .editor()
                     .emit_by_name::<()>("paste-clipboard", &[]),
                 "menu" => self
                     .notebook
-                    .editor
+                    .editor()
                     .activate_action("notebook.paste", None)
                     .unwrap(),
                 _ => old.paste_clipboard(&clipboard, None, true),
@@ -247,7 +208,7 @@ impl Shell {
             self.open(other);
             self.wait_ready().await;
             self.wait_notebook().await;
-            let fresh = self.notebook.editor.buffer();
+            let fresh = self.notebook.editor().buffer();
             release.send(()).await.unwrap();
             settle(100).await;
             checks[format!("{mode}_late_paste_cannot_mutate_new_document")] = json!(
@@ -271,9 +232,9 @@ impl Shell {
     pub(super) async fn begin_delayed_body_paste(
         &self,
     ) -> (DelayedClipboard, async_channel::Sender<()>) {
-        let result = DelayedClipboard::install(&self.notebook.editor.clipboard());
+        let result = DelayedClipboard::install(&self.notebook.editor().clipboard());
         self.notebook
-            .editor
+            .editor()
             .emit_by_name::<()>("paste-clipboard", &[]);
         assert!(result.0.started().await, "delayed paste did not start");
         result

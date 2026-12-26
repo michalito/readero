@@ -88,7 +88,11 @@ impl Shell {
                 for step in 0..40 {
                     shell.turn(step < 20);
                     if mode == "notebook-idle" {
-                        shell.notebook.editor.buffer().insert_at_cursor("Example. ");
+                        shell
+                            .notebook
+                            .editor()
+                            .buffer()
+                            .insert_at_cursor("Example. ");
                     }
                     if step % 2 == 0 {
                         shell.change_settings(|settings| {

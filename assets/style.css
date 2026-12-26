@@ -67,15 +67,23 @@ headerbar {
   background: transparent;
 }
 .notebook .navigation-list row {
-  margin: 2px 0;
+  margin: 1px 0;
+  padding: 5px 4px 5px 10px;
   border-radius: 7px;
 }
-.notebook .navigation-list button {
-  padding: 4px;
-  min-width: 24px;
+.notebook .navigation-list row.apart {
+  box-shadow: 0 -2px 0 -1px alpha(@window_fg_color, 0.2);
 }
-.notebook entry {
-  min-width: 0;
+.notebook-strip {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: alpha(@accent_bg_color, 0.14);
+}
+.notebook-strip.trouble {
+  background: alpha(@warning_color, 0.18);
+}
+.passage-details {
+  padding: 6px;
 }
 .document-list row {
   margin: 0 8px 3px;

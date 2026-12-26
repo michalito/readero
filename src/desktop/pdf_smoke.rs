@@ -980,7 +980,7 @@ impl Shell {
             }
             checks[format!("passage_is_marked_on_its_words_{rotation}")] = json!(tinted);
         }
-        self.cancel_passage_navigation();
+        self.let_go_of_words();
         self.change_settings(|settings| settings.rotation = 0);
         rest(pdf).await;
         checks

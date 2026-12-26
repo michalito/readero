@@ -1,6 +1,7 @@
 # Selected passages and notebook connections
 
 Approved design · 19 September 2026 · implemented and validated on 20 September 2026.
+How the pane presents it was revised on 25 December 2026; the behavior was not.
 
 The owner selected two additions: save text selected in a document, and connect
 saved passages to particular sections of the notebook. This extends F02 before
@@ -42,7 +43,9 @@ require writing notes, and writing notes does not require a passage.
 Saving opens the notebook if needed but does not overwrite, append to, or move
 the cursor in its text. It presents the saved passage in the notebook. The default name is a
 short excerpt; the full quotation remains available in an expandable detail.
-The source location is always displayed separately from the editable name.
+The source location is always displayed separately from the editable name. The
+row of a passage opens it. The quotation, the name and the actions for the passage
+are in its details.
 
 Rename today's Attach passage action to **Save current location**. Keep it as a
 secondary action for illustrations, scanned pages, and occasions when a page is
@@ -75,8 +78,10 @@ Two equivalent entry points use the same operation:
 - **Notes first:** select notebook text, choose **Connect passage**, then pick
   from this document's saved passages with quotation previews.
 - **Passage first:** choose **Connect to notes** on a saved passage, then select
-  the intended notebook text and press **Connect**. Escape cancels without
-  changing text or connections. A pending connection is visible until resolved.
+  the intended notebook text and press **Connect**. Escape or **Cancel** ends it
+  without changing text or connections. A strip above the notes shows a pending
+  connection until it is resolved. The same strip shows a pending relink. Hiding
+  the notebook ends either: nothing is to be pending unseen.
 
 With only a caret, **Connect passage** proposes the current nonempty paragraph
 and visibly selects it before confirmation. A paragraph is text between blank
@@ -89,7 +94,8 @@ beside its first visible line. One connection shows its name/location; several
 show **3 passages**, opening a chooser. The source control is a real accessible
 button, drawn outside the text buffer, not special hidden characters or pasted
 markup. A compact **Passages for this section** group provides the same actions
-when the cursor is inside the section, including on narrow screens.
+when the cursor is inside the section, including on narrow screens. It is the top
+of the list of saved passages, so that nothing above it moves when it appears.
 
 **One click on the section's source control opens the passage.** Ordinary clicks
 in prose place the caret and dragging selects text. Ctrl+click on connected prose
@@ -259,8 +265,10 @@ extension that demonstrably provides one shared history is preferable if found;
 an unproven parallel-stack synchronization scheme is not an acceptable shortcut.
 
 Do not insert child-widget anchors or invisible ID characters into the text.
-Source buttons live in a layout-managed gutter/overlay; only visible section
-controls and underlines are materialized. Reposition on layout/scroll events, with no frame poll.
+Source buttons are children of the text view, placed in its left margin: they scroll
+with the text, and the margin still belongs to the text for the wheel and the menu.
+Only visible section controls and underlines are materialized. Reposition on
+layout/scroll events, with no frame poll.
 Selections sharing a displayed line share one source button; multiple distinct
 passages open a chooser, so controls never obscure each other on that line.
 The cursor's connection group provides an accessible, compact fallback when

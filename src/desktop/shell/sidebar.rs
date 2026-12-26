@@ -52,10 +52,6 @@ pub(super) struct Sidebar {
 
 impl Sidebar {
     pub(super) fn new(ui: &gtk::Builder, on_event: impl Fn(Event) + 'static) -> Rc<Self> {
-        fn find<T: IsA<glib::Object>>(ui: &gtk::Builder, id: &str) -> T {
-            ui.object(id)
-                .unwrap_or_else(|| panic!("window.ui defines {id}"))
-        }
         let sidebar = Rc::new(Self {
             revealer: find(ui, "sidebar_revealer"),
             menu: find(ui, "sidebar_kind"),
@@ -368,21 +364,10 @@ impl Sidebar {
         }
     }
 
-    /// Assistive technology needs to be told the name of a row, and that it can
-    /// be chosen.
     fn append(&self, content: &impl IsA<gtk::Widget>, name: &str) {
         let row = gtk::ListBoxRow::builder().child(content).build();
         row.update_property(&[gtk::accessible::Property::Label(name)]);
-        let choose = gio::SimpleAction::new("choose", None);
-        let weak = row.downgrade();
-        choose.connect_activate(move |_, _| {
-            if let Some(row) = weak.upgrade() {
-                row.activate();
-            }
-        });
-        let actions = gio::SimpleActionGroup::new();
-        actions.add_action(&choose);
-        row.insert_action_group("row", Some(&actions));
+        make_choosable(&row);
         self.rows.append(&row);
     }
 

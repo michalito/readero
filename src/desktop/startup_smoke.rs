@@ -9,10 +9,10 @@ impl Shell {
         std::fs::write(&other, "# Delayed source\n\nA separate document.").unwrap();
         self.wait_notebook().await;
         self.notebook
-            .editor
+            .editor()
             .buffer()
             .set_text("Keep my notes → café");
-        self.queue_notebook();
+        self.save_notebook();
         let mut checks = json!({});
 
         // The real renderer is silent longer than the production deadline.

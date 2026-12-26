@@ -1,7 +1,7 @@
 use super::{
     pdf::{self, Pdf},
     reflow::Reflow,
-    surface::{Entry, Event, Matches, Surface, Target},
+    surface::{self, Entry, Event, Matches, Surface, Target},
 };
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -28,6 +28,7 @@ mod home;
 mod navigation;
 mod notebook;
 mod opening;
+mod passages;
 mod persistence;
 mod reload;
 mod sidebar;
@@ -54,13 +55,14 @@ pub struct Shell {
     sidebar_before_focus: Cell<bool>,
     /// `drop_focus` was called while a dialog had it.
     drop_focus_later: Cell<bool>,
-    notebook: notebook::Pane,
+    notebook: Rc<notebook::Pane>,
+    questions: passages::Questions,
 }
 
 impl Shell {
     pub fn new(app: &adw::Application) -> Rc<Self> {
         let ui = gtk::Builder::from_string(include_str!("../../assets/window.ui"));
-        let window: adw::ApplicationWindow = ui.object("window").expect("window.ui defines window");
+        let window: adw::ApplicationWindow = find(&ui, "window");
         window.set_application(Some(app));
         let data = std::env::var_os("READERO_DATA_DIR")
             .map(PathBuf::from)
@@ -68,8 +70,23 @@ impl Shell {
         let shell = Rc::new_cyclic(|weak: &Weak<Self>| {
             let on_home = Weak::clone(weak);
             let on_sidebar = Weak::clone(weak);
+            let may_type = Weak::clone(weak);
+            let on_notebook = Weak::clone(weak);
             Self {
-                notebook: notebook::Pane::new(ui.object("reading_split").expect("reading split")),
+                notebook: notebook::Pane::new(
+                    &ui,
+                    move || {
+                        may_type
+                            .upgrade()
+                            .is_some_and(|s| s.can_type() && s.window.visible_dialog().is_none())
+                    },
+                    move |event| {
+                        if let Some(s) = on_notebook.upgrade() {
+                            s.notebook_event(event);
+                        }
+                    },
+                ),
+                questions: passages::Questions::default(),
                 home: home::Home::new(move |event| {
                     if let Some(s) = on_home.upgrade() {
                         s.home_event(event);
@@ -81,7 +98,7 @@ impl Shell {
                     }
                 }),
                 window,
-                toasts: ui.object("toasts").expect("window.ui defines toasts"),
+                toasts: find(&ui, "toasts"),
                 ui,
                 reading_state: ReadingState::start(data.join("reading.sqlite3")),
                 opening: opening::State::default(),
@@ -101,15 +118,12 @@ impl Shell {
         shell.content().add_named(shell.home.page(), Some("home"));
         shell.wire_commands();
         shell.wire();
-        shell.wire_notebook();
         shell.home();
         shell
     }
 
     fn object<T: IsA<glib::Object>>(&self, id: &str) -> T {
-        self.ui
-            .object(id)
-            .unwrap_or_else(|| panic!("window.ui defines {id}"))
+        find(&self.ui, id)
     }
 
     fn button(&self, id: &str) -> gtk::Button {
@@ -125,6 +139,10 @@ impl Shell {
     }
 }
 
+fn find<T: IsA<glib::Object>>(ui: &gtk::Builder, id: &str) -> T {
+    ui.object(id)
+        .unwrap_or_else(|| panic!("window.ui defines {id}"))
+}
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -137,6 +155,19 @@ fn text(value: &str, class: &str) -> gtk::Label {
         .xalign(0.0)
         .css_classes([class])
         .build()
+}
+/// Assistive technology needs to be told that a row can be chosen.
+fn make_choosable(row: &gtk::ListBoxRow) {
+    let choose = gio::SimpleAction::new("choose", None);
+    let weak = row.downgrade();
+    choose.connect_activate(move |_, _| {
+        if let Some(row) = weak.upgrade() {
+            row.activate();
+        }
+    });
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&choose);
+    row.insert_action_group("row", Some(&actions));
 }
 fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder()

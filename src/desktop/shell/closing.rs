@@ -10,8 +10,10 @@ impl Shell {
         if self.closing.replace(true) {
             return;
         }
-        self.queue_notebook();
-        self.notebook.panel.set_sensitive(false);
+        self.notebook.settle();
+        self.save_notebook();
+        self.notebook.set_frozen(true);
+        self.forget_questions();
         let mut record = self.record_for_save();
         let checkpoint = match self.surface.borrow().as_ref() {
             Some(surface) if record.is_some() => surface.checkpoint(),
@@ -52,7 +54,7 @@ impl Shell {
     fn offer_to_stay(self: &Rc<Self>) {
         let dialog = adw::AlertDialog::builder()
             .heading("Your latest changes weren’t saved")
-            .body("Keep open to preserve your drafts and retry. Closing anyway loses changes since the last successful save, including unsaved notebook text and references.")
+            .body("Keep open to preserve your drafts and retry. Closing anyway loses changes since the last successful save, including unsaved notebook text and passages.")
             .build();
         dialog.add_responses(&[("stay", "Keep open"), ("close", "Close anyway")]);
         dialog.set_close_response("stay");
@@ -71,10 +73,7 @@ impl Shell {
 
     fn stay_open(self: &Rc<Self>) {
         self.closing.set(false);
-        self.notebook.panel.set_sensitive(true);
-        self.notebook
-            .editor
-            .set_editable(self.notebook.draft().is_some());
+        self.notebook.set_frozen(false);
         self.update_controls();
         if let Some(surface) = self.surface.borrow().as_ref() {
             surface.report();

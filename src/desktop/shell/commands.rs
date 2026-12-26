@@ -226,7 +226,7 @@ const COMMANDS: &[(&str, &[Command])] = &[
                 "Save selected passage",
                 &["<Control><Shift>s"],
                 Needs::Document,
-                |s| s.save_selected_passage(),
+                |s| s.save_selection(),
             ),
             Command::new(
                 "select-by-keyboard",
@@ -554,7 +554,7 @@ impl Shell {
 
     /// Escape was pressed, and nothing that has the focus wanted it.
     pub(super) fn escape(self: &Rc<Self>) {
-        if !self.can_interact() || self.cancel_pending_connection() {
+        if !self.can_interact() || self.notebook.cancel_task() {
             return;
         }
         let offered = self.is_ready()

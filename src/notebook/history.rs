@@ -87,7 +87,7 @@ enum Change {
         passages: Delta<SavedPassage>,
         sections: Delta<Section>,
     },
-    /// Names change at keystroke rate; record only the label.
+    /// Only the label. A `Delta` would keep two more copies of the quotation.
     Rename {
         id: String,
         before: String,
@@ -138,13 +138,10 @@ pub(super) struct Action {
 /// Redo, caret movement, every passage or connection operation (including one
 /// that changes nothing or is refused) and `seal` clear it, so an older step
 /// exposed by Undo never absorbs new typing.
-enum Tail {
-    Text {
-        /// A section whose whole text the reader is retyping. Insertions at its
-        /// end continue the replacement until the caret moves or a line ends.
-        extending: Option<String>,
-    },
-    Rename(String),
+struct Tail {
+    /// A section whose whole text the reader is retyping. Insertions at its
+    /// end continue the replacement until the caret moves or a line ends.
+    extending: Option<String>,
 }
 
 #[derive(Default)]
@@ -401,21 +398,16 @@ impl History {
         }
         transaction.after = (n.cursor, n.selection);
         self.redo.clear();
-        let tail = match transaction.changes.as_slice() {
-            _ if transaction.sealed => None,
-            [Change::Text(splice)] => Some(Tail::Text {
-                extending: splice.extending(),
-            }),
-            [Change::Rename { id, .. }] => Some(Tail::Rename(id.clone())),
-            changes if changes.iter().all(|c| matches!(c, Change::Text(_))) => {
-                Some(Tail::Text { extending: None })
-            }
-            _ => None,
-        };
         let text = transaction
             .changes
             .iter()
             .all(|c| matches!(c, Change::Text(_)));
+        let tail = (text && !transaction.sealed).then(|| Tail {
+            extending: match transaction.changes.as_slice() {
+                [Change::Text(splice)] => splice.extending(),
+                _ => None,
+            },
+        });
         let mut action = Action {
             input: std::mem::take(&mut transaction.input),
             before: transaction.began,
@@ -438,9 +430,7 @@ impl History {
     /// word. The merged splice keeps the first splice's `before` sections, so
     /// it is only exact when the new splice touched no section the first did not.
     fn coalesce(&mut self, next: &Transaction, n: &Notebook) -> Option<Transaction> {
-        if !matches!(self.tail, Some(Tail::Text { .. })) {
-            return None;
-        }
+        self.tail.as_ref()?;
         let previous = self.undo.back_mut()?;
         let ([Change::Text(a)], [Change::Text(b)]) =
             (previous.changes.as_slice(), next.changes.as_slice())
@@ -493,19 +483,14 @@ impl History {
 
     /// The section this insertion continues retyping, if any.
     fn extension(&self, n: &Notebook, at: i32, text: &str) -> Option<String> {
-        let Some(Tail::Text {
-            extending: Some(id),
-        }) = &self.tail
-        else {
-            return None;
-        };
+        let id = self.tail.as_ref()?.extending.as_ref()?;
         let pending = self.pending.as_ref()?;
         let previous = self.undo.back()?;
         (pending.changes.is_empty()
             && !text.contains('\n')
             && pending.before == (at, at)
             && previous.after == pending.before
-            && n.sections.iter().any(|s| &s.id == id && s.end == at))
+            && n.sections.iter().any(|s| s.id == *id && s.end == at))
         .then(|| id.clone())
     }
 
@@ -529,7 +514,7 @@ impl History {
         pending.resumed
             && pending.changes.is_empty()
             && pending.before == (at, at)
-            && matches!(self.tail, Some(Tail::Text { .. }))
+            && self.tail.is_some()
             && self.undo.back().is_some_and(|step| {
                 let [Change::Text(splice)] = step.changes.as_slice() else {
                     return false;
@@ -657,37 +642,20 @@ impl History {
         result
     }
 
-    /// Rename one saved passage. Consecutive renames of the same passage form
-    /// one undo step, so typing a name is undone as a whole.
+    /// Rename one saved passage, without keeping another copy of its quotation.
     pub(super) fn rename(&mut self, n: &mut Notebook, id: &str, label: &str) -> bool {
-        let continuing =
-            self.depth == 0 && matches!(&self.tail, Some(Tail::Rename(tail)) if tail == id);
-        if !continuing {
-            self.seal();
-        }
+        self.seal();
         let Some(saved) = n.passages.iter_mut().find(|r| r.id == id) else {
             return false;
         };
-        if saved.label == label {
-            return true;
-        }
-        let before = std::mem::replace(&mut saved.label, label.into());
-        if continuing
-            && let Some(previous) = self.undo.back_mut()
-            && let [Change::Rename { after, .. }] = previous.changes.as_mut_slice()
-        {
-            label.clone_into(after);
-            self.redo.clear();
-            return true;
-        }
-        self.record(
-            n,
-            Change::Rename {
+        if saved.label != label {
+            let change = Change::Rename {
                 id: id.into(),
-                before,
+                before: std::mem::replace(&mut saved.label, label.into()),
                 after: label.into(),
-            },
-        );
+            };
+            self.record(n, change);
+        }
         true
     }
 
